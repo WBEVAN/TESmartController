@@ -881,8 +881,8 @@ class _Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 previous = None
                 try:
-                    previous = switch.get_active_input()
-                except SwitchError:
+                    previous = switch.get_active_input(retries=0)
+                except (SwitchError, TransportError):
                     previous = None
                 reported = switch.set_input(number, verify=True)
             return {"previous": previous, "active_input": reported, "requested": number}

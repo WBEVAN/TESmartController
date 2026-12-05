@@ -174,7 +174,11 @@ class TesmartSwitch:
 
     def _send(self, data: bytes) -> None:
         self._throttle()
-        self._flush_stale()
+        try:
+            self._flush_stale()
+        except TransportError:
+            # Dead LAN session: clear partial bytes; write() may reconnect.
+            self._buffer = b""
         self._transport.write(data)
         self._last_command_at = time.monotonic()
 
@@ -260,8 +264,15 @@ class TesmartSwitch:
         """Return the 1-based active input."""
         last_error: str = "no reply"
         for _attempt in range(retries + 1):
-            self._send(build_frame(Command.QUERY_INPUT, 0x00))
-            frame = self._await_frame(lambda f: f.is_input_report, self.reply_timeout)
+            try:
+                self._send(build_frame(Command.QUERY_INPUT, 0x00))
+                frame = self._await_frame(lambda f: f.is_input_report, self.reply_timeout)
+            except TransportError as exc:
+                last_error = str(exc)
+                self._buffer = b""
+                if self.command_interval > 0:
+                    time.sleep(self.command_interval)
+                continue
             if frame is not None:
                 return frame.input_number
             last_error = f"no input report within {self.reply_timeout:.1f}s"

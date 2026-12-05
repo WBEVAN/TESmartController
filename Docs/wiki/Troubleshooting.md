@@ -11,6 +11,9 @@
 
 - **CONTROLLER OFFLINE** means `/api/state` could not reach the HDMI switch (502), or the listener dropped without a shutdown notice
 - SSE to the listener can stay up while the switch is down; the kit polls about every **2s** until the switch answers again
+- The listener opens a fresh TCP session to the switch on the next command after a dropped LAN link; you do not need to restart `quickstart` / `listen` when the switch comes back
+- If there is no command traffic, the listener still probes on a backoff and reconnects on its own when the switch answers again (kit/Hubitat get an `online` notice)
+- If commands succeed again first, the listener clears the down state immediately from that traffic (no need to wait for the probe)
 - **CONTROLLER SHUTDOWN** means the listener stopped with Ctrl-C and sent `shutdown` before it closed. Input buttons stay as they were until the listener starts again
 - If reconnect still feels stuck, hard-refresh the kit so you have current JS
 

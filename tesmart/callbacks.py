@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlsplit
 
 from . import config
+from .transport import TransportError
 
 if TYPE_CHECKING:
     from .events import EventHub
@@ -34,6 +35,10 @@ TIMEOUT_KEY = "TESMART_CALLBACK_TIMEOUT"
 DEFAULT_TIMEOUT = 10.0
 MIN_TIMEOUT = 0.5
 MAX_TIMEOUT = 120.0
+
+# Idle LAN recovery: after the TCP session dies, probe with QUERY_INPUT on this
+# schedule until the switch answers again (lazy reconnect runs on that write).
+LINK_PROBE_BACKOFFS = (1.0, 5.0, 30.0)
 
 # In-process delivery / health results keyed by normalized URL (not persisted).
 _delivery_lock = threading.Lock()
@@ -651,6 +656,10 @@ class CallbackHub:
         self._thread: threading.Thread | None = None
         self._last_active: int | None = None
         self._state_lock = threading.Lock()
+        self._link_down = False
+        self._probe_backoff_index = 0
+        self._next_probe_at = 0.0
+        self._link_down_logged = False
 
     def _with_listener(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Attach ``listener`` identity when an identity_fn is configured."""
@@ -705,6 +714,10 @@ class CallbackHub:
         remote = bool(getattr(switch, "mesh_remote", False) or getattr(switch, "proxy_url", None))
         self.outbound_http = (not remote) if outbound_http is None else bool(outbound_http)
         self._watch_switch = not remote
+        self._link_down = False
+        self._probe_backoff_index = 0
+        self._next_probe_at = 0.0
+        self._link_down_logged = False
         # Keep the last known input across mesh role changes — HDMI did not
         # move. Wiping to None made the kit show "INPUT null" until a probe
         # succeeded (and note_online raced the probe with active=None).
@@ -777,10 +790,32 @@ class CallbackHub:
         self._fanout(payload)
 
     def note_active(self, active: int | None, *, previous: int | None = None, source: str = "command") -> None:
-        """Record a known active input (from an HTTP/panel command) and notify if it changed."""
+        """Record a known active input (from an HTTP/panel command) and notify if it changed.
+
+        A successful command that lazy-reconnected TCP (or that runs while the
+        hub still had ``_link_down``) clears that state immediately and emits
+        ``online`` — no wait for the idle probe.
+        """
         if active is None:
             return
+        restored = self._clear_link_down_if_needed()
+        transport = getattr(self.switch, "_transport", None)
+        take = getattr(transport, "take_resumed", None)
+        if callable(take) and take():
+            restored = True
         self._emit(active, previous=previous, source=source)
+        if restored:
+            self.note_online(source=source)
+            print(f"callbacks watcher: link restored ({source})", file=sys.stderr)
+
+    def _clear_link_down_if_needed(self) -> bool:
+        """Clear idle-probe link-down state. Returns True when it was down."""
+        if not self._link_down:
+            return False
+        self._link_down = False
+        self._probe_backoff_index = 0
+        self._link_down_logged = False
+        return True
 
     def note_names(
         self,
@@ -876,15 +911,68 @@ class CallbackHub:
             daemon=True,
         ).start()
 
+    def _transport_connected(self) -> bool:
+        """False when TcpTransport has no socket; True when unknown / non-TCP."""
+        transport = getattr(self.switch, "_transport", None)
+        if transport is None:
+            return True
+        return bool(getattr(transport, "connected", True))
+
+    def _mark_link_down(self, reason: str) -> None:
+        if not self._link_down:
+            self._link_down = True
+            self._probe_backoff_index = 0
+            self._next_probe_at = time.monotonic()  # probe ASAP
+            self._link_down_logged = False
+        if not self._link_down_logged:
+            print(f"callbacks watcher: link down ({reason})", file=sys.stderr)
+            self._link_down_logged = True
+
+    def _schedule_next_probe(self) -> None:
+        backoffs = LINK_PROBE_BACKOFFS
+        delay = backoffs[min(self._probe_backoff_index, len(backoffs) - 1)]
+        self._next_probe_at = time.monotonic() + delay
+        if self._probe_backoff_index < len(backoffs) - 1:
+            self._probe_backoff_index += 1
+
+    def _probe_link(self) -> None:
+        """QUERY_INPUT to force lazy TCP reconnect while idle."""
+        if not self.lock.acquire(timeout=0.5):
+            return
+        active: int | None = None
+        try:
+            active = self.switch.get_active_input(retries=0)
+        except Exception as exc:  # noqa: BLE001 - stay down (TransportError / SwitchError)
+            print(f"callbacks watcher: link probe failed ({exc})", file=sys.stderr)
+            self._schedule_next_probe()
+            return
+        finally:
+            self.lock.release()
+
+        if active is None:
+            return
+        # note_active clears link_down and emits online when recovering.
+        self.note_active(int(active), source="link-probe")
+
     def _run(self) -> None:
         while not self._stop.wait(0.05):
+            pump = getattr(self.switch, "_pump", None)
+            if not callable(pump):
+                # Mesh ProxySwitch / stubs: nothing to watch locally.
+                self._stop.wait(1.0)
+                continue
+
+            if not self._link_down and not self._transport_connected():
+                self._mark_link_down("tcp session closed")
+
+            if self._link_down:
+                if time.monotonic() < self._next_probe_at:
+                    continue
+                self._probe_link()
+                continue
+
             numbers: list[int] = []
             try:
-                pump = getattr(self.switch, "_pump", None)
-                if not callable(pump):
-                    # Mesh ProxySwitch / stubs: nothing to watch locally.
-                    self._stop.wait(1.0)
-                    continue
                 # Timed acquire so a stuck /api/state or command cannot starve
                 # the watcher — and so the watcher cannot starve those paths.
                 if not self.lock.acquire(timeout=0.5):
@@ -895,6 +983,9 @@ class CallbackHub:
                     numbers.extend(self.switch.drain_unsolicited())
                 finally:
                     self.lock.release()
+            except TransportError as exc:
+                self._mark_link_down(str(exc))
+                continue
             except Exception as exc:  # noqa: BLE001 - keep watching
                 print(f"callbacks watcher: {exc}", file=sys.stderr)
                 self._stop.wait(1.0)

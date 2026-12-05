@@ -49,7 +49,7 @@ tesmartctl input 2
 tesmartctl input              # query current
 ```
 
-If `status` times out: confirm IP/port, that nothing else owns the TCP session, and that the switch is on the same LAN.
+If `status` times out: confirm IP/port, that nothing else owns the TCP session, and that the switch is on the same LAN. A long-lived listener reconnects on the next command after a dropped TESmart LAN session; restart it only if the process itself is stuck.
 
 ## Run the server
 
