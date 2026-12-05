@@ -101,7 +101,7 @@ Listeners publish both `mdns_name` (instance) and `mesh_mdns_name` (failover ali
 
 **Rejoin:** election prefers an existing `role=proxy` peer so a restarted listener joins instead of stealing.
 
-**Dual-proxy guard:** only the proxy may advertise the shared `…-mesh` alias. If a node claims proxy but **fails to register** that alias (conflict — already on the LAN), it treats the alias owner as the live proxy and **joins it** instead of staying a second owner. A stale alias that points at an unreachable host is ignored so failover can still promote.
+**Dual-proxy guard:** only the proxy may advertise the shared `…-mesh` alias. If a node claims proxy but **fails to register** that alias (`NonUniqueName` — already on the LAN), it **joins or stands down** to that owner and closes local HDMI TCP — even when HTTP to the owner briefly fails — so two listeners never both hold the switch. Election still ignores a stale alias that points at an unreachable host when the name is free to claim.
 
 ## Locked decisions
 
@@ -112,7 +112,7 @@ Listeners publish both `mdns_name` (instance) and `mesh_mdns_name` (failover ali
 | Kit UI | No dedicated mesh chrome; status on `/panel` |
 | Serial / RS232 | Out of scope (TCP only for now) |
 | Hubitat / sticky URLs | Every mesh host must reach the Hubitat callback URL. Manager **1.8.0+**: mDNS Discover → pick `…-mesh` → optional **Follow listener endpoint** (mesh path only; Hubitat 2.5.1+) |
-| Clock skew | Election uses each instance’s reported `started_at` (epoch ms). Tie-break: mDNS instance name, then base URL |
+| Clock skew | Election prefers refreshed `uptime` (effective start ≈ now − uptime) when present, else `started_at`. Tie-break: mDNS instance name, then base URL |
 
 ## Roles
 
@@ -147,6 +147,7 @@ Listeners publish both `mdns_name` (instance) and `mesh_mdns_name` (failover ali
 | `mesh` | `1` when mesh enabled |
 | `switch` | `tcp:host:port` |
 | `started` | Unix epoch (ms) at process start |
+| `uptime` | Seconds since process start (refreshed on TXT updates; used with `started` for election when clocks disagree) |
 | `role` | `proxy` \| `client` |
 | `mesh_name` | Shared failover DNS-SD name |
 | `kind` | `mesh` on the failover alias advertisement only |

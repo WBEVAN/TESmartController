@@ -39,6 +39,11 @@ tesmartctl quickstart
 
 `quickstart` opens the switch from `TESMART_HOST` and `TESMART_PORT` (or `TESMART_SERIAL`) and serves HTTP at the saved address with the saved panel and mDNS options. Run `install` again when that address should change. If the listener address is missing, turned off, or unusable, `quickstart` says it does not have the required information to start and asks whether to configure. Answering yes runs `install`. After that configuration is saved with an HTTP listener, `quickstart` starts it.
 
+To start that same listener at boot, use a separate OS step (not part of this wizard):
+
+- Ubuntu: [`Docs/service-ubuntu.md`](service-ubuntu.md) (`sudo ./packaging/systemd/install-service.sh`)
+- macOS: [`Docs/service-macos.md`](service-macos.md) (`sudo ./packaging/launchd/install-service.sh`)
+
 ## Client
 
 Use this on a computer that talks to a listener already running somewhere else. It does not open the HDMI switch itself. The wizard heading for this part is **Connect to Server**.

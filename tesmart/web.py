@@ -1397,13 +1397,20 @@ def serve_http(
                 and getattr(advertisement, "alias_info", None) is None
                 and now - _last_alias_retry[0] >= 15.0
             )
-            if link != _last_link[0] or need_alias:
+            link_changed = link != _last_link[0]
+            if link_changed:
                 _last_link[0] = link
-                if need_alias:
-                    _last_alias_retry[0] = now
-                _refresh_mesh_advertise(
-                    advertisement, mesh_controller, panel_enabled, server
-                )
+            if need_alias:
+                _last_alias_retry[0] = now
+            # Refresh instance TXT every tick (uptime). Only retry claiming the
+            # mesh alias on the slower schedule / link change — set_alias sleeps.
+            _refresh_mesh_advertise(
+                advertisement,
+                mesh_controller,
+                panel_enabled,
+                server,
+                claim_alias=need_alias or link_changed,
+            )
 
         mesh_controller.tick = _tick_with_link  # type: ignore[method-assign]
         mesh_controller.start_watcher()
@@ -1451,8 +1458,15 @@ def _refresh_mesh_advertise(
     mesh_controller: object | None,
     panel_enabled: bool,
     server: "WebServer",
+    *,
+    claim_alias: bool = True,
 ) -> None:
-    """Update instance TXT and (when proxy) the shared mesh failover alias."""
+    """Update instance TXT and (when proxy) the shared mesh failover alias.
+
+    ``claim_alias=False`` refreshes TXT / an already-held alias only — used on
+    the mesh watcher tick so ``uptime`` stays fresh without blocking on
+    NonUniqueName retries every few seconds.
+    """
     if advertisement is None or mesh_controller is None:
         return
     from . import mdns as mdns_mod
@@ -1484,6 +1498,7 @@ def _refresh_mesh_advertise(
 
     set_alias = getattr(advertisement, "set_alias", None)
     clear_alias = getattr(advertisement, "clear_alias", None)
+    holds_alias = getattr(advertisement, "alias_info", None) is not None
     if snap.get("role") == ROLE_PROXY and mesh_name and callable(set_alias):
         alias_props = mdns_mod.build_properties(
             version=pkg_version.package_version(),
@@ -1497,13 +1512,14 @@ def _refresh_mesh_advertise(
             kind="mesh",
             link=link,
         )
-        claimed = set_alias(str(mesh_name), alias_props)
-        if claimed is False:
-            # Alias already on the LAN → another live proxy. Join it; do not
-            # stay as a second proxy with no failover name.
-            handle = getattr(mesh_controller, "handle_alias_claim_failed", None)
-            if callable(handle):
-                handle()
+        if holds_alias or claim_alias:
+            claimed = set_alias(str(mesh_name), alias_props)
+            if claimed is False and claim_alias:
+                # Alias already on the LAN → another live proxy. Join it; do not
+                # stay as a second proxy with no failover name.
+                handle = getattr(mesh_controller, "handle_alias_claim_failed", None)
+                if callable(handle):
+                    handle()
     elif callable(clear_alias):
         clear_alias()
 

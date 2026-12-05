@@ -297,6 +297,7 @@ def build_properties(
     mesh_name: str | None = None,
     kind: str | None = None,
     link: str | None = None,
+    uptime_sec: int | None = None,
 ) -> dict[str, str]:
     """TXT records advertised with the service."""
     props = {
@@ -315,6 +316,13 @@ def build_properties(
         props["mesh"] = "1"
         if started_at is not None:
             props["started"] = str(int(started_at))
+            # Seconds since process start — refreshed on each TXT update so
+            # peers can rank by uptime when wall clocks disagree.
+            if uptime_sec is None:
+                uptime_sec = max(0, int(time.time() - (int(started_at) / 1000.0)))
+            props["uptime"] = str(int(uptime_sec))
+        elif uptime_sec is not None:
+            props["uptime"] = str(max(0, int(uptime_sec)))
         if role:
             props["role"] = str(role)
         if mesh_name:
@@ -326,6 +334,21 @@ def build_properties(
     if kind:
         props["kind"] = str(kind)
     return props
+
+
+def format_uptime(seconds: object) -> str:
+    """Human ``up 1h 2m`` / ``up 45s`` for discover lines."""
+    try:
+        total = max(0, int(float(seconds)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"up {hours}h {minutes}m"
+    if minutes:
+        return f"up {minutes}m {secs}s"
+    return f"up {secs}s"
 
 
 def is_mesh_alias(service: "DiscoveredListener | dict[str, str]") -> bool:
@@ -895,19 +918,28 @@ def format_discover_text(
             proxy_link_down = False
 
             def _started_bit(props: dict) -> str:
+                from datetime import datetime, timezone
+
+                bits: list[str] = []
                 raw = props.get("started")
                 try:
                     ms = int(float(raw)) if raw is not None else 0
                 except (TypeError, ValueError):
+                    ms = 0
+                if ms > 0:
+                    stamp = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime(
+                        "%Y-%m-%d %H:%M:%S UTC"
+                    )
+                    bits.append(f"started {stamp}")
+                up = format_uptime(props.get("uptime"))
+                if not up and ms > 0:
+                    # Derive uptime when TXT is stale/missing but started is known.
+                    up = format_uptime(max(0, int(time.time() - ms / 1000.0)))
+                if up:
+                    bits.append(up)
+                if not bits:
                     return ""
-                if ms <= 0:
-                    return ""
-                from datetime import datetime, timezone
-
-                stamp = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime(
-                    "%H:%M:%S UTC"
-                )
-                return f"  {_c(f'started {stamp}', 'dim')}"
+                return f"  {_c(' · '.join(bits), 'dim')}"
 
             for item in members:
                 props = item.properties or {}

@@ -83,6 +83,45 @@ def test_elect_ignores_missing_started_at() -> None:
     assert winner["mdns_name"] == "Live"
 
 
+def test_effective_started_prefers_uptime() -> None:
+    from tesmart.mesh import effective_started_at, peer_rank, should_yield_to_proxy
+
+    now = 1_700_000_000_000
+    # Wall clock says B started earlier, but uptime says A has been up longer.
+    older_by_clock = {"mdns_name": "B", "url": "http://10.0.0.2:8080", "started_at": 100, "uptime": 10}
+    longer_up = {"mdns_name": "A", "url": "http://10.0.0.1:8080", "started_at": 999_999, "uptime": 3600}
+    assert effective_started_at(longer_up, now=now) < effective_started_at(older_by_clock, now=now)
+    assert peer_rank(longer_up, now=now) < peer_rank(older_by_clock, now=now)
+    assert should_yield_to_proxy(
+        self_started=999_999,
+        self_name="B",
+        self_url="http://10.0.0.2:8080",
+        other=longer_up,
+        self_uptime=10,
+    )
+
+
+def test_build_properties_includes_uptime() -> None:
+    import time
+
+    from tesmart.mdns import build_properties, format_uptime
+
+    started = int(time.time() * 1000) - 90_000
+    props = build_properties(
+        version="0.0.7.22",
+        panel=True,
+        input_count=8,
+        mesh=True,
+        switch_id="tcp:10.0.0.1:5000",
+        started_at=started,
+        role="proxy",
+    )
+    assert "uptime" in props
+    assert 85 <= int(props["uptime"]) <= 95
+    assert format_uptime(90) == "up 1m 30s"
+    assert format_uptime(3661) == "up 1h 1m"
+
+
 def test_peer_from_listener_requires_mesh_txt() -> None:
     plain = DiscoveredListener("Office", 8080, ("10.0.0.1",), properties={"version": "0.0.7.18"})
     assert peer_from_listener(plain) is None
@@ -920,6 +959,47 @@ def test_try_join_alias_owner_ignores_stale_alias(
     node._become_proxy(reason="elected")
     assert node.try_join_alias_owner() is False
     assert node.state.role == "proxy"
+
+
+def test_alias_claim_failed_stands_down_when_join_http_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NonUniqueName path must not keep HDMI TCP when the alias owner is known."""
+    env = tmp_path / "env"
+    monkeypatch.setenv("TESMART_ENV_FILE", str(env))
+    alias = DiscoveredListener(
+        instance_name="OfficeHDMI-mesh",
+        port=7272,
+        addresses=("172.16.0.160",),
+        properties={
+            "mesh": "1",
+            "kind": "mesh",
+            "switch": "tcp:172.16.0.222:5000",
+            "role": "proxy",
+            "mesh_name": "OfficeHDMI-mesh",
+            "started": "1000",
+        },
+    )
+
+    def dead_http(base: str, path: str, *, method: str = "GET", body: dict | None = None) -> dict:
+        raise MeshError("Remote end closed connection without response")
+
+    demoted: list[str] = []
+    node = MeshController(
+        env_file=str(env),
+        switch_id="tcp:172.16.0.222:5000",
+        started_at=5000,
+        mesh_mdns_name="OfficeHDMI-mesh",
+        browse_fn=lambda: [alias],
+        request_json=dead_http,
+        on_become_client=lambda url: demoted.append(url),
+    )
+    node.set_identity(mdns_name="OfficeHDMI-2", base_url="http://172.16.0.161:7272")
+    node._become_proxy(reason="elected")
+    assert node.handle_alias_claim_failed() is True
+    assert node.state.role == "client"
+    assert node.state.proxy_url == "http://172.16.0.160:7272"
+    assert demoted == ["http://172.16.0.160:7272"]
 
 
 def test_instance_label_from_service_name() -> None:

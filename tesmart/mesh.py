@@ -239,6 +239,12 @@ def peer_from_listener(service: DiscoveredListener) -> dict[str, Any] | None:
         started = int(float(props.get("started") or 0))
     except (TypeError, ValueError):
         started = 0
+    uptime: int | None
+    try:
+        raw_up = props.get("uptime")
+        uptime = int(float(raw_up)) if raw_up is not None and str(raw_up).strip() != "" else None
+    except (TypeError, ValueError):
+        uptime = None
     role = str(props.get("role") or ROLE_CLIENT).strip().lower()
     if role not in {ROLE_PROXY, ROLE_CLIENT}:
         role = ROLE_CLIENT
@@ -248,6 +254,7 @@ def peer_from_listener(service: DiscoveredListener) -> dict[str, Any] | None:
         "url": service.base_url.rstrip("/"),
         "switch_id": switch,
         "started_at": started,
+        "uptime": uptime,
         "role": role,
         "version": props.get("version"),
         "panel": props.get("panel") == "1",
@@ -285,11 +292,17 @@ def find_mesh_alias_owner(
             started = int(float(props.get("started") or 0))
         except (TypeError, ValueError):
             started = 0
+        try:
+            raw_up = props.get("uptime")
+            uptime = int(float(raw_up)) if raw_up is not None and str(raw_up).strip() != "" else None
+        except (TypeError, ValueError):
+            uptime = None
         return {
             "mdns_name": service.instance_name,
             "url": service.base_url.rstrip("/"),
             "switch_id": switch or None,
             "started_at": started,
+            "uptime": uptime,
             "role": ROLE_PROXY,
             "mesh_mdns_name": want,
             "alias": True,
@@ -301,17 +314,37 @@ def same_switch(left: str, right: str) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
 
-def peer_rank(item: dict[str, Any]) -> tuple:
-    """Sort key for proxy election: oldest ``started_at`` wins.
+def effective_started_at(item: dict[str, Any], *, now: int | None = None) -> int:
+    """Process start for ranking: prefer ``now - uptime`` when uptime is advertised.
 
-    Missing ``started_at`` (0) sorts as *newest*, not oldest — a stale TXT
-    without ``started`` must not beat a live proxy. Ties break on mDNS name,
-    then base URL.
+    Wall-clock ``started_at`` alone is wrong when boards' clocks disagree.
+    Refreshed ``uptime`` seconds let peers compare who has been up longer.
+    Missing both sorts as *newest* so a blank TXT cannot beat a live proxy.
     """
-    started = int(item.get("started_at") or 0)
-    order = started if started > 0 else (1 << 62)
+    clock = int(now if now is not None else now_ms())
+    raw_up = item.get("uptime")
+    if raw_up is not None and str(raw_up).strip() != "":
+        try:
+            sec = int(float(raw_up))
+            if sec >= 0:
+                return max(0, clock - sec * 1000)
+        except (TypeError, ValueError):
+            pass
+    try:
+        started = int(item.get("started_at") or 0)
+    except (TypeError, ValueError):
+        started = 0
+    return started if started > 0 else (1 << 62)
+
+
+def peer_rank(item: dict[str, Any], *, now: int | None = None) -> tuple:
+    """Sort key for proxy election: oldest effective start wins.
+
+    Uses :func:`effective_started_at` (uptime when present, else ``started_at``).
+    Ties break on mDNS name, then base URL.
+    """
     return (
-        order,
+        effective_started_at(item, now=now),
         str(item.get("mdns_name") or "").casefold(),
         str(item.get("url") or "").casefold(),
     )
@@ -323,14 +356,17 @@ def should_yield_to_proxy(
     self_name: str,
     self_url: str,
     other: dict[str, Any],
+    self_uptime: int | None = None,
 ) -> bool:
-    """True when another advertised proxy outranks this process by start time."""
+    """True when another advertised proxy outranks this process by start/uptime."""
     self_peer = {
         "mdns_name": self_name,
         "url": (self_url or "").rstrip("/"),
         "started_at": self_started,
+        "uptime": self_uptime,
     }
-    return peer_rank(other) < peer_rank(self_peer)
+    now = now_ms()
+    return peer_rank(other, now=now) < peer_rank(self_peer, now=now)
 
 
 def elect_proxy(peers: list[dict[str, Any]], *, self_started: int, self_name: str, self_url: str) -> dict[str, Any]:
@@ -338,13 +374,16 @@ def elect_proxy(peers: list[dict[str, Any]], *, self_started: int, self_name: st
 
     If any LAN peer already advertises ``role=proxy``, join that peer (oldest
     proxy wins ties). That is what lets a restarted listener rejoin instead of
-    stealing the role. Otherwise fall back to oldest ``started_at`` including
+    stealing the role. Otherwise fall back to oldest start/uptime including
     self (first node / orphan recovery).
     """
+    now = now_ms()
     self_peer = {
         "mdns_name": self_name,
         "url": self_url.rstrip("/"),
         "started_at": self_started,
+        # No uptime here — use absolute started_at so a brand-new self does not
+        # look "just started" via now-0 and lose to every peer with a wall clock.
         "role": ROLE_PROXY,
         "self": True,
     }
@@ -355,9 +394,9 @@ def elect_proxy(peers: list[dict[str, Any]], *, self_started: int, self_name: st
         if str(peer.get("role") or "").strip().lower() == ROLE_PROXY
     ]
     if lan_proxies:
-        return min(lan_proxies, key=peer_rank)
+        return min(lan_proxies, key=lambda peer: peer_rank(peer, now=now))
 
-    return min([*peers, self_peer], key=peer_rank)
+    return min([*peers, self_peer], key=lambda peer: peer_rank(peer, now=now))
 
 
 def warn_non_mesh_same_switch(
@@ -507,16 +546,26 @@ def format_mesh_status_text(
     def _c(text: str, style: str | None) -> str:
         return paint(text, style, enabled=enabled)
 
-    def _started_label(value: object) -> str:
+    def _started_label(value: object, *, uptime: object | None = None) -> str:
+        from .mdns import format_uptime
+
+        bits: list[str] = []
         try:
             ms = int(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            return "unknown start"
-        if ms <= 0:
-            return "unknown start"
-        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S UTC"
-        )
+            ms = 0
+        if ms > 0:
+            bits.append(
+                datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                )
+            )
+        up = format_uptime(uptime) if uptime is not None else ""
+        if not up and ms > 0:
+            up = format_uptime(max(0, int(time.time() - ms / 1000.0)))
+        if up:
+            bits.append(up)
+        return " · ".join(bits) if bits else "unknown start"
 
     def _host_port(service: DiscoveredListener) -> str:
         host = service.hostname or (service.addresses[0] if service.addresses else "?")
@@ -666,12 +715,13 @@ def format_mesh_status_text(
                     else:
                         label, raw = role or "?", role or "?"
                     pad = max(0, 7 - len(raw))
-                    started = _started_label((item.properties or {}).get("started"))
+                    props = item.properties or {}
+                    started = _started_label(props.get("started"), uptime=props.get("uptime"))
                     lines.append(
                         f"    {label}{' ' * pad} {item.instance_name:<18} "
                         f"{item.base_url:<28} {_host_port(item)}"
                     )
-                    lines.append(f"            {_c(f'started {started}', 'dim')}")
+                    lines.append(f"            {_c(started, 'dim')}")
         else:
             # Browse returned peers via peer_from_listener but grouping missed them.
             for peer in sorted(
@@ -693,7 +743,7 @@ def format_mesh_status_text(
                 url = str(peer.get("url") or "—")
                 lines.append(f"    {label}{' ' * pad} {who:<18} {url:<28}")
                 lines.append(
-                    f"            {_c('started ' + _started_label(peer.get('started_at')), 'dim')}"
+                    f"            {_c(_started_label(peer.get('started_at'), uptime=peer.get('uptime')), 'dim')}"
                 )
     else:
         lines.append(_c("MESH", "mesh"))
@@ -1036,12 +1086,42 @@ class MeshController:
             return False
         return bool(node_id) and str(payload.get("node_id") or "") == node_id
 
-    def find_live_proxy_url(self) -> str | None:
-        """Return a live proxy URL if one already owns this switch on the LAN.
+    def find_alias_owner_url(self) -> str | None:
+        """Return the failover-alias URL from browse (no HTTP alive check)."""
+        with self._lock:
+            mesh_name = (self.state.mesh_mdns_name or "").strip() or None
+            self_url = (self.state.base_url or "").rstrip("/")
+        if not mesh_name:
+            mesh_name = read_mesh_mdns_name(self.env_file)
+        if not mesh_name:
+            return None
+        try:
+            services = self._browse()
+        except MdnsError as exc:
+            print(f"warning: mesh browse failed: {exc}", file=self._file)
+            return None
+        owner = find_mesh_alias_owner(
+            services, mesh_name=mesh_name, switch_id=self.switch_id
+        )
+        if owner is None:
+            return None
+        url = str(owner.get("url") or "").rstrip("/")
+        if not url or (self_url and url == self_url):
+            return None
+        if self._alias_url_is_self(url):
+            return None
+        return url
+
+    def find_live_proxy_url(self, *, require_alive: bool = True) -> str | None:
+        """Return a proxy URL if one already owns this switch on the LAN.
 
         Prefers the shared ``…-mesh`` failover alias (authoritative), then any
         instance peer advertising ``role=proxy``. Used at startup **before**
         opening TCP or claiming the alias.
+
+        When ``require_alive`` is False, the alias URL is returned even if HTTP
+        probes fail — NonUniqueName already proved someone holds the name, so
+        we must not ignore it and open a second HDMI session.
         """
         with self._lock:
             mesh_name = (self.state.mesh_mdns_name or "").strip() or None
@@ -1063,9 +1143,18 @@ class MeshController:
                 if url and not self._alias_url_is_self(url):
                     if self._proxy_alive(url):
                         return url
+                    if not require_alive:
+                        # Caller already knows the name is claimed (e.g. NonUniqueName)
+                        # — return URL so we can stand down / retry join.
+                        print(
+                            f"  mesh: failover alias {mesh_name} points at {url} "
+                            f"but HTTP is down; using it for stand-down/join retry",
+                            file=self._file,
+                        )
+                        return url
                     print(
                         f"  mesh: failover alias {mesh_name} points at unreachable "
-                        f"{url}; ignoring stale alias",
+                        f"{url}; ignoring stale alias for election",
                         file=self._file,
                     )
 
@@ -1092,25 +1181,22 @@ class MeshController:
         ]
         if not lan_proxies:
             return None
-        best = min(lan_proxies, key=peer_rank)
+        best = min(lan_proxies, key=lambda peer: peer_rank(peer, now=now_ms()))
         url = str(best.get("url") or "").rstrip("/")
         if not url or (self_url and url == self_url):
             return None
-        if not self._proxy_alive(url):
+        if require_alive and not self._proxy_alive(url):
             return None
         return url
 
-    def try_join_alias_owner(self) -> bool:
-        """If the shared ``…-mesh`` alias is held by another live host, join it.
+    def try_join_alias_owner(self, *, require_alive: bool = True) -> bool:
+        """If the shared ``…-mesh`` alias is held by another host, join it.
 
-        Returns ``True`` after demoting to client. A stale alias pointing at a
-        dead host returns ``False`` so this node can keep (or take) proxy.
+        Returns ``True`` after demoting to client.
         """
-        url = self.find_live_proxy_url()
+        url = self.find_live_proxy_url(require_alive=require_alive)
         if not url:
             return False
-        # find_live_proxy_url may have returned a role=proxy peer; prefer logging
-        # the alias path when that is what we will join.
         with self._lock:
             mesh_name = (self.state.mesh_mdns_name or "").strip() or None
         if not mesh_name:
@@ -1131,18 +1217,42 @@ class MeshController:
             )
             return False
 
-    def handle_alias_claim_failed(self) -> bool:
-        """Proxy could not register the mesh alias — join whoever already holds it.
+    def stand_down_to_url(self, proxy_url: str, *, reason: str) -> None:
+        """Demote to client and drop local HDMI TCP even if join HTTP failed.
 
-        Returns ``True`` when this node demoted to client.
+        Stops dual-proxy HDMI ownership while the alias is claimed elsewhere.
+        The watcher keeps retrying join until the peer answers.
+        """
+        url = (proxy_url or "").rstrip("/")
+        if not url:
+            return
+        print(
+            f"  mesh: standing down to {url} ({reason}); closing local switch TCP",
+            file=self._file,
+        )
+        self._become_client(url, reason=reason)
+
+    def handle_alias_claim_failed(self) -> bool:
+        """Proxy could not register the mesh alias — join / stand down.
+
+        NonUniqueName means someone else holds ``…-mesh``. We must not keep a
+        second HDMI TCP session just because join HTTP is briefly failing.
         """
         with self._lock:
             if self.state.role != ROLE_PROXY:
                 return False
-        if self.try_join_alias_owner():
+        if self.try_join_alias_owner(require_alive=False):
+            return True
+        url = self.find_live_proxy_url(require_alive=False) or self.find_alias_owner_url()
+        if url:
+            self.stand_down_to_url(
+                url,
+                reason="alias-claimed-elsewhere",
+            )
             return True
         print(
-            "  mesh: mesh alias not registered yet; staying proxy and will retry",
+            "  mesh: mesh alias not registered and no owner URL on browse; "
+            "staying proxy and will retry",
             file=self._file,
         )
         return False
@@ -1232,10 +1342,23 @@ class MeshController:
             "node_id": self.state.node_id,
             "version": package_version(),
         }
-        try:
-            reply = self._http(proxy_url, "/mesh/join", method="POST", body=body)
-        except Exception as exc:
-            raise MeshError(str(exc)) from exc
+        reply: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+        # Peer HTTP can RST once while the other proxy is busy (alias retries);
+        # a couple of quick retries avoids false dual-proxy stand-offs.
+        for attempt in range(3):
+            try:
+                reply = self._http(proxy_url, "/mesh/join", method="POST", body=body)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < 3:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+        if last_exc is not None:
+            raise MeshError(str(last_exc)) from last_exc
+        assert reply is not None
         if reply.get("error"):
             raise MeshError(str(reply["error"]))
         if reply.get("accepted") is False:
@@ -1459,6 +1582,19 @@ class MeshController:
             # owning the switch). Re-elect even if a stale proxy URL still answers HTTP.
             orphaned = bool(peers) and not lan_has_proxy
             if remembered_dead or orphaned:
+                # Alias still claimed elsewhere → retry join; do not steal proxy.
+                alias_url = self.find_alias_owner_url()
+                if alias_url:
+                    print(
+                        f"  mesh: proxy HTTP down but alias still at {alias_url}; "
+                        f"retrying join (not electing)",
+                        file=self._file,
+                    )
+                    try:
+                        self._join(alias_url)
+                    except MeshError as exc:
+                        print(f"  mesh: join retry failed ({exc})", file=self._file)
+                    return
                 why = "proxy unreachable" if remembered_dead else "no proxy on LAN (all clients)"
                 print(f"  mesh: {why}; running election", file=self._file)
                 role = self.bootstrap()
@@ -1473,10 +1609,10 @@ class MeshController:
             return
         # Proxy: if the shared …-mesh alias is already held by another live host,
         # we lost the claim — join that owner (avoids dual proxies after a bad promote).
-        if self.try_join_alias_owner():
+        if self.try_join_alias_owner(require_alive=False):
             return
         peers = self.discover()
-        # Fallback: another instance still advertises role=proxy; older started_at wins.
+        # Fallback: another instance still advertises role=proxy; older start/uptime wins.
         other_proxies = [
             peer
             for peer in peers
@@ -1484,22 +1620,25 @@ class MeshController:
             and str(peer.get("url") or "").rstrip("/")
         ]
         if other_proxies:
-            best = min(other_proxies, key=peer_rank)
+            now = now_ms()
+            best = min(other_proxies, key=lambda peer: peer_rank(peer, now=now))
             with self._lock:
                 self_name = self.state.mdns_name or self.state.node_id
                 self_url = self.state.base_url or f"node:{self.state.node_id}"
                 self_started = self.state.started_at
+            self_uptime = max(0, int((now - int(self_started)) / 1000)) if self_started else 0
             if should_yield_to_proxy(
                 self_started=self_started,
                 self_name=self_name,
                 self_url=self_url,
                 other=best,
+                self_uptime=self_uptime,
             ):
                 other_url = str(best.get("url") or "").rstrip("/")
                 other_name = best.get("mdns_name") or other_url
                 print(
-                    f"  mesh: another proxy {other_name} started earlier "
-                    f"(started_at={best.get('started_at')}); yielding",
+                    f"  mesh: another proxy {other_name} outranks this node "
+                    f"(started_at={best.get('started_at')} uptime={best.get('uptime')}); yielding",
                     file=self._file,
                 )
                 try:
@@ -1507,9 +1646,12 @@ class MeshController:
                     return
                 except MeshError as exc:
                     print(
-                        f"  mesh: yield to {other_url} failed ({exc}); staying proxy",
+                        f"  mesh: yield to {other_url} failed ({exc}); "
+                        f"standing down to avoid dual HDMI ownership",
                         file=self._file,
                     )
+                    self.stand_down_to_url(other_url, reason="yield-http-failed")
+                    return
         with self._lock:
             # Drop stale joined clients (no heartbeat for 60s) if they also vanished from mDNS.
             now = now_ms()

@@ -26,6 +26,8 @@ Control TESmart 8- and 16-port HDMI / KVM switches over LAN or RS232 — CLI, HT
 | [Project site](https://wbevan.github.io/TESmartController/) | GitHub Pages landing |
 | [README](https://github.com/WBEVAN/TESmartController#readme) | Install + command overview |
 | [Docs/install.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/install.md) | `tesmartctl install` questionnaire |
+| [Docs/service-ubuntu.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-ubuntu.md) | Run at boot on Ubuntu (systemd) |
+| [Docs/service-macos.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-macos.md) | Run at boot on macOS (launchd) |
 | [Docs/panel.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/panel.md) | Kit + panel detail |
 | [Docs/listener.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/listener.md) | Line protocol + HTTP routes |
 | [Docs/mdns.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/mdns.md) | mDNS discovery + connection fallbacks |
