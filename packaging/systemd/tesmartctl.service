@@ -5,20 +5,13 @@
 #   2. tesmartctl install      (saves ~/.config/tesmartctl/env for this user)
 #   3. Confirm: tesmartctl quickstart   works in a terminal, then Ctrl-C
 #
-# Preferred install (fills REPLACE_* and enables the unit):
-#   sudo ./packaging/systemd/install-service.sh
-#   sudo ./packaging/systemd/install-service.sh --mesh
-#   sudo ./packaging/systemd/install-service.sh --dry-run
+# Preferred install (fills placeholders and enables the unit):
+#   sudo tesmartctl service install
+#   sudo tesmartctl service install --mesh
+#   tesmartctl service show --mesh
 #
 # Uninstall:
-#   sudo ./packaging/systemd/uninstall-service.sh
-#   # or: sudo ./packaging/systemd/install-service.sh --uninstall
-#
-# Manual install (as root):
-#   sudo cp packaging/systemd/tesmartctl.service /etc/systemd/system/tesmartctl.service
-#   sudoedit /etc/systemd/system/tesmartctl.service   # fill in REPLACE_* below
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now tesmartctl.service
+#   sudo tesmartctl service uninstall
 #
 # Full steps: Docs/service-ubuntu.md
 

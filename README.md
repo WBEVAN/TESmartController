@@ -86,8 +86,8 @@ The switch cannot say which HDMI inputs have a signal. A cycle is the list you c
 | --- | --- |
 | This file | Package install, server setup, every command |
 | [`Docs/install.md`](Docs/install.md) | `tesmartctl install`, then `tesmartctl quickstart` on the server |
-| [`Docs/service-ubuntu.md`](Docs/service-ubuntu.md) | Run `quickstart` at boot on Ubuntu (`install-service.sh` + systemd unit) |
-| [`Docs/service-macos.md`](Docs/service-macos.md) | Run `quickstart` at boot on macOS (`install-service.sh` + LaunchDaemon) |
+| [`Docs/service-ubuntu.md`](Docs/service-ubuntu.md) | Run at boot on Ubuntu: `sudo tesmartctl service install` |
+| [`Docs/service-macos.md`](Docs/service-macos.md) | Run at boot on macOS: `sudo tesmartctl service install` |
 | [Project site](https://wbevan.github.io/TESmartController/) | GitHub Pages landing (install + doc links) |
 | [Wiki](https://github.com/WBEVAN/TESmartController/wiki) | Setup → kit → Hubitat → panel (source: `Docs/wiki/`) |
 | [Windows](https://github.com/WBEVAN/TESmartController/wiki/Windows) | Python and pip, Command Prompt quotes, `start` for the server and a client |

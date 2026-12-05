@@ -1,12 +1,20 @@
 # Run tesmartctl at boot on Ubuntu (systemd)
 
-This is a **separate step** after a normal server setup. It does not change `tesmartctl install`. On Ubuntu you can use the install script to fill the unit template and enable the service so `tesmartctl quickstart` starts at boot.
+This is a **separate step** after a normal server setup. It does not change `tesmartctl install`. After pip install, use the built-in CLI so you do **not** need a git clone:
 
-| File | Role |
+```bash
+sudo tesmartctl service install
+sudo tesmartctl service install --mesh
+```
+
+| Command | Role |
 | --- | --- |
-| [`packaging/systemd/install-service.sh`](../packaging/systemd/install-service.sh) | Checks Ubuntu/systemd and permissions, fills the template, enables the unit |
-| [`packaging/systemd/uninstall-service.sh`](../packaging/systemd/uninstall-service.sh) | Stops, disables, and removes the unit |
-| [`packaging/systemd/tesmartctl.service`](../packaging/systemd/tesmartctl.service) | Unit template (`REPLACE_*` placeholders) |
+| `sudo tesmartctl service install` | Write `/etc/systemd/system/tesmartctl.service`, enable, start |
+| `tesmartctl service show` | Print the rendered unit (no root) |
+| `tesmartctl service status` | `systemctl status` for the unit |
+| `sudo tesmartctl service uninstall` | Stop, disable, remove the unit |
+
+Templates ship inside the wheel (`tesmart/data/systemd/`). Repo copies under `packaging/systemd/` are for reference; `packaging/systemd/install-service.sh` is a thin wrapper around the CLI.
 
 ## Prerequisites
 
@@ -14,18 +22,19 @@ This is a **separate step** after a normal server setup. It does not change `tes
 2. Run `tesmartctl install` on this computer as the user who will own the listener. That writes `~/.config/tesmartctl/env`.
 3. In a terminal, confirm `tesmartctl quickstart` starts and answers HTTP, then stop it with Ctrl-C. Do not leave a manual quickstart running when you enable the service, or the listen port will conflict.
 
-## Install with the script (recommended)
+## Install
 
-From a clone of this repo, as your normal login (so `SUDO_USER` is set — not a root shell):
+From your normal login (so `SUDO_USER` is set — not a root shell):
 
 ```bash
-sudo ./packaging/systemd/install-service.sh
-sudo ./packaging/systemd/install-service.sh --dry-run    # print the unit only
-sudo ./packaging/systemd/install-service.sh --mesh       # ExecStart … quickstart --mesh
-sudo ./packaging/systemd/uninstall-service.sh            # stop, disable, remove unit
+sudo tesmartctl service install
+sudo tesmartctl service install --dry-run    # print the unit only (still needs sudo to resolve the service user)
+tesmartctl service show --mesh               # render as the current user; no write
+sudo tesmartctl service install --mesh       # ExecStart … quickstart --mesh
+sudo tesmartctl service uninstall
 ```
 
-The script:
+The installer:
 
 - Requires **Linux + systemd** and **Ubuntu** (`/etc/os-release` `ID=ubuntu`; use `--force` on another systemd distro)
 - Must run under **sudo** from a non-root account (service `User=` is `SUDO_USER`, not root)
@@ -44,30 +53,12 @@ Useful flags:
 
 Or set `TESMART_SERVICE_USER=youruser` when you must invoke sudo in a way that does not set `SUDO_USER`.
 
-## Manual install
-
-If you prefer to edit by hand:
-
-```bash
-command -v tesmartctl
-sudo cp packaging/systemd/tesmartctl.service /etc/systemd/system/tesmartctl.service
-sudoedit /etc/systemd/system/tesmartctl.service   # REPLACE_USER, REPLACE_GROUP, HOME=, ExecStart=
-sudo systemctl daemon-reload
-sudo systemctl enable --now tesmartctl.service
-sudo systemctl status tesmartctl.service
-```
-
-| Field | Example |
-| --- | --- |
-| `User=` / `Group=` | Your login name (same account that ran `install`) |
-| `Environment=HOME=` | That user’s home (from `getent passwd "$USER" \| cut -d: -f6`) |
-| `ExecStart=` | `/home/youruser/.local/bin/tesmartctl quickstart` |
-
 ## Logs and checks
 
 ```bash
 journalctl -u tesmartctl -e
 journalctl -u tesmartctl -f
+tesmartctl service status
 curl -sS http://127.0.0.1:8080/version
 # or the host/port saved by install
 ```
@@ -75,20 +66,15 @@ curl -sS http://127.0.0.1:8080/version
 ## Stop, disable, upgrade
 
 ```bash
-sudo ./packaging/systemd/uninstall-service.sh
-# same as: sudo ./packaging/systemd/install-service.sh --uninstall
-# or by hand:
-sudo systemctl stop tesmartctl.service
-sudo systemctl disable tesmartctl.service
-sudo rm /etc/systemd/system/tesmartctl.service
-sudo systemctl daemon-reload
+sudo tesmartctl service uninstall
 ```
 
-After `pip install --upgrade tesmartctl`, re-run the install script (or confirm `command -v tesmartctl` still matches `ExecStart`), then:
+After `pip install --upgrade tesmartctl`, confirm `command -v tesmartctl` still matches the unit’s `ExecStart`, then:
 
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl restart tesmartctl.service
+# or re-run: sudo tesmartctl service install
 ```
 
 ## Notes

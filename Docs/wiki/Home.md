@@ -17,7 +17,7 @@ Control TESmart 8- and 16-port HDMI / KVM switches over LAN or RS232 — CLI, HT
 9. [mDNS](mDNS) — advertise / discover / `--via auto`, limits, typed-URL fallback
 10. [Mesh (experimental)](Mesh) — multi-listener failover for one TCP switch
 11. [CLI reference](CLI-Reference) — everyday commands (input, peek, cycle, banner, names, enable, disable)
-12. [Troubleshooting](Troubleshooting) — offline kit, reconnect, banners, `--fresh`
+12. [Troubleshooting](Troubleshooting) — offline kit, reconnect, close-terminal / `nohup`, banners, `--fresh`
 
 ## Also in the repo
 
@@ -26,8 +26,8 @@ Control TESmart 8- and 16-port HDMI / KVM switches over LAN or RS232 — CLI, HT
 | [Project site](https://wbevan.github.io/TESmartController/) | GitHub Pages landing |
 | [README](https://github.com/WBEVAN/TESmartController#readme) | Install + command overview |
 | [Docs/install.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/install.md) | `tesmartctl install` questionnaire |
-| [Docs/service-ubuntu.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-ubuntu.md) | Run at boot on Ubuntu (systemd) |
-| [Docs/service-macos.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-macos.md) | Run at boot on macOS (launchd) |
+| [Docs/service-ubuntu.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-ubuntu.md) | `sudo tesmartctl service install` (Ubuntu systemd) |
+| [Docs/service-macos.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-macos.md) | `sudo tesmartctl service install` (macOS launchd) |
 | [Docs/panel.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/panel.md) | Kit + panel detail |
 | [Docs/listener.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/listener.md) | Line protocol + HTTP routes |
 | [Docs/mdns.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/mdns.md) | mDNS discovery + connection fallbacks |

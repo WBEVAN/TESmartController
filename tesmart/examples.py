@@ -111,6 +111,14 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
         ("tesmartctl --env-file ./tesmart.env install", "read and write a configuration file in this directory"),
         ("tesmartctl install --import office.json", "start from a portable dump, then confirm or adjust"),
         ("tesmartctl quickstart", "after a server install, start the listener from the saved address"),
+        ("sudo tesmartctl service install", "after install+quickstart check: run the listener at boot (pip is enough)"),
+    ],
+    "service": [
+        ("sudo tesmartctl service install", "systemd (Ubuntu) or launchd (macOS) boot service; no git clone"),
+        ("sudo tesmartctl service install --mesh", "same, with quickstart --mesh"),
+        ("tesmartctl service show --mesh", "print the rendered unit/plist without writing"),
+        ("tesmartctl service status", "is the boot service loaded?"),
+        ("sudo tesmartctl service uninstall", "stop, disable, and remove the unit/daemon"),
     ],
     "quickstart": [
         ("tesmartctl install", "configure the server or a client; then start the server with quickstart"),
@@ -300,7 +308,7 @@ def all_examples_text() -> str:
     sections = []
     for command in (
         "status", "input", "rotate", "next", "previous", "peek", "cycle", "buzzer", "led", "autodetect",
-        "net", "config", "install", "quickstart", "name", "banner", "raw", "monitor", "listen", "kit",
+        "net", "config", "install", "service", "quickstart", "name", "banner", "raw", "monitor", "listen", "kit",
     ):
         sections.append(f"{command}\n{format_examples(EXAMPLES[command])}")
     return "\n\n".join(sections)

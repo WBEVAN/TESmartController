@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tesmartctl"
-version = "0.0.7.22"
+version = "0.0.7.23"
 description = "Command-line control for TESmart 8x1 / 16x1 HDMI switches over LAN or RS232"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,4 +31,10 @@ tesmartctl = "tesmart.cli:main"
 include = ["tesmart*"]
 
 [tool.setuptools.package-data]
-tesmart = ["static/*", "static/kit/**/*", "static/kit/macos/*"]
+tesmart = [
+    "static/*",
+    "static/kit/**/*",
+    "static/kit/macos/*",
+    "data/systemd/*",
+    "data/launchd/*",
+]

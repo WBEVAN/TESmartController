@@ -418,6 +418,89 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="start from a portable config JSON (from `config export`); confirm, then adjust",
     )
+    p_service = _add(
+        sub,
+        "service",
+        "install or remove the boot service (systemd on Ubuntu, launchd on macOS; no git clone needed)",
+    )
+    service_sub = p_service.add_subparsers(
+        dest="service_command", required=True, metavar="<install|uninstall|status|show>"
+    )
+    p_service_install = service_sub.add_parser(
+        "install",
+        help="write and enable the system unit/daemon (requires sudo)",
+        epilog=epilog_for("service"),
+        formatter_class=_RAW,
+        parents=_SHARED,
+    )
+    p_service_install.add_argument(
+        "--mesh",
+        action="store_true",
+        help="append --mesh to quickstart in the service ExecStart / ProgramArguments",
+    )
+    p_service_install.add_argument(
+        "--mesh-mdns-name",
+        metavar="NAME",
+        default=None,
+        help="append --mesh-mdns-name NAME (implies --mesh)",
+    )
+    p_service_install.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the rendered unit/plist; do not write or enable",
+    )
+    p_service_install.add_argument(
+        "--no-start",
+        action="store_true",
+        help="install and enable, but do not start the listener yet",
+    )
+    p_service_install.add_argument(
+        "--force",
+        action="store_true",
+        help="on Linux, allow non-Ubuntu hosts that still use systemd",
+    )
+    p_service_uninstall = service_sub.add_parser(
+        "uninstall",
+        help="stop, disable, and remove the system unit/daemon (requires sudo)",
+        epilog=epilog_for("service"),
+        formatter_class=_RAW,
+        parents=_SHARED,
+    )
+    p_service_uninstall.add_argument(
+        "--force",
+        action="store_true",
+        help="on Linux, allow non-Ubuntu hosts that still use systemd",
+    )
+    p_service_status = service_sub.add_parser(
+        "status",
+        help="show whether the boot service is loaded",
+        epilog=epilog_for("service"),
+        formatter_class=_RAW,
+        parents=_SHARED,
+    )
+    p_service_status.add_argument(
+        "--force",
+        action="store_true",
+        help="on Linux, allow non-Ubuntu hosts that still use systemd",
+    )
+    p_service_show = service_sub.add_parser(
+        "show",
+        help="print the rendered unit/plist for this host (no root required)",
+        epilog=epilog_for("service"),
+        formatter_class=_RAW,
+        parents=_SHARED,
+    )
+    p_service_show.add_argument(
+        "--mesh",
+        action="store_true",
+        help="include --mesh in the rendered ExecStart / ProgramArguments",
+    )
+    p_service_show.add_argument(
+        "--mesh-mdns-name",
+        metavar="NAME",
+        default=None,
+        help="include --mesh-mdns-name NAME (implies --mesh)",
+    )
     p_quick = _add(
         sub,
         "quickstart",
@@ -1835,6 +1918,10 @@ def main(argv: list[str] | None = None) -> int:
                 settings=resolve_settings(args),
                 import_file=getattr(args, "import_file", None),
             )
+        if args.command == "service":
+            from .service import run_service_command
+
+            return run_service_command(args)
         if args.command == "quickstart":
             return cmd_quickstart(args)
         if args.command == "listen" and getattr(args, "simulate", False):

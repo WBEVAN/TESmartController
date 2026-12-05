@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd LaunchDaemon template for tesmartctl on macOS (starts at boot).
+
+  Prerequisites:
+    1. pip install tesmartctl  (and tesmartctl[mdns] if you advertise)
+    2. tesmartctl install      (saves ~/.config/tesmartctl/env for this user)
+    3. Confirm: tesmartctl quickstart   works in a terminal, then Ctrl-C
+
+  Preferred install (fills placeholders and loads the daemon):
+    sudo tesmartctl service install
+    sudo tesmartctl service install --mesh
+    tesmartctl service show --mesh
+
+  Uninstall:
+    sudo tesmartctl service uninstall
+
+  Full steps: Docs/service-macos.md
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wbevan.tesmartctl</string>
+	<key>ProgramArguments</key>
+	<array>
+REPLACE_PROGRAM_ARGUMENTS
+	</array>
+	<key>UserName</key>
+	<string>REPLACE_USER</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>REPLACE_HOME</string>
+		<key>PATH</key>
+		<string>REPLACE_PATH</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>REPLACE_HOME</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>StandardOutPath</key>
+	<string>REPLACE_LOG_OUT</string>
+	<key>StandardErrorPath</key>
+	<string>REPLACE_LOG_ERR</string>
+</dict>
+</plist>

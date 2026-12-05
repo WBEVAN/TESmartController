@@ -324,7 +324,14 @@ class _Handler(BaseHTTPRequestHandler):
         self._not_supported_method()
 
     def log_message(self, fmt: str, *args: object) -> None:
-        print(f"{self.client_address[0]} {fmt % args}", file=sys.stderr)
+        # send_response() logs *before* writing headers. If this process was
+        # started with ``&`` and the terminal later exits, stderr is a dead TTY:
+        # a failed print would abort the handler and curl would see an empty
+        # reply while the listener process is still alive.
+        try:
+            print(f"{self.client_address[0]} {fmt % args}", file=sys.stderr)
+        except OSError:
+            pass
 
     def _not_supported_method(self) -> None:
         path = urlsplit(self.path).path or "/"
@@ -1010,9 +1017,15 @@ class WebServer(ThreadingHTTPServer):
         exc = sys.exc_info()[1]
         if isinstance(exc, self._CLIENT_GONE):
             host = client_address[0] if isinstance(client_address, tuple) else client_address
-            print(f"{host} connection closed by peer", file=sys.stderr)
+            try:
+                print(f"{host} connection closed by peer", file=sys.stderr)
+            except OSError:
+                pass
             return
-        super().handle_error(request, client_address)
+        try:
+            super().handle_error(request, client_address)
+        except OSError:
+            pass
 
 
 def serve_http(

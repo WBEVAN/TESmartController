@@ -1,5 +1,24 @@
 # Troubleshooting
 
+## Listener dies or stops answering after I close the terminal
+
+`tesmartctl quickstart &` only backgrounds the job in that shell. Closing the terminal can hang up the session or leave stderr pointed at a dead TTY, so HTTP looks dead (`curl` empty reply / mesh “Remote end closed”) while the process may still show in `ps`.
+
+Detach logs from the terminal:
+
+```bash
+nohup tesmartctl quickstart --mesh >>/tmp/tesmartctl.log 2>&1 </dev/null &
+disown
+```
+
+Omit `--mesh` when you are not using mesh. Prefer the boot service (no clone needed after pip install):
+
+```bash
+sudo tesmartctl service install --mesh
+```
+
+Detail: [Docs/service-ubuntu.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-ubuntu.md) / [Docs/service-macos.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/service-macos.md).
+
 ## Kit / panel won’t load
 
 - Confirm the server is running: `tesmartctl install` once, then `tesmartctl quickstart`
