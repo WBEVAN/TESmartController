@@ -59,7 +59,14 @@ def test_start_publishes_list_and_current(tmp_path, monkeypatch) -> None:
     assert started["active"]["cycle"] == [1, 3, 5]
     assert started["active_input"] == 3
     assert started["source"] == "command"
-    assert cycler.status() is not None
+    # status() is non-blocking by design and returns None while the runner holds
+    # the cycle lock, so poll for a snapshot instead of checking it once.
+    deadline = time.monotonic() + 2.0
+    status = cycler.status()
+    while status is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = cycler.status()
+    assert status is not None
 
     ended = cycler.stop()
     stopped = _next_cycle(subscribed)

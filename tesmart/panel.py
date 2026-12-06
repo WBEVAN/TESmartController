@@ -34,6 +34,7 @@ from . import callbacks, config, kit_window, notices, version as pkg_version
 from .config_bundle import BundleError, apply_bundle, export_bundle, parse_bundle, summarize_bundle
 from .events import stream_sse
 from .mesh import MeshError, client_proxy_url, forward_to_proxy, sync_shared_state_from_proxy
+from .netlog import Acceptance, ConfirmedNetworkWriter, NetworkChangeLog, NetworkLogError
 from .peek import apply_follow
 from .protocol import LedTimeout
 from .switch import SwitchError, next_input, previous_input
@@ -781,9 +782,19 @@ def _action_network_set(handler: "_Handler", body: dict[str, Any]) -> dict[str, 
     }
     if not values:
         raise PanelError("nothing to set; include ip, port, gateway, or mask")
-    with handler.server.lock:
-        result = handler.server.switch.write_network_config(**values)
+    # The acceptance (current and new settings) is logged before the switch is touched.
+    writer = ConfirmedNetworkWriter(NetworkChangeLog(handler.server.env_file))
+    client = (getattr(handler, "client_address", None) or (None,))[0]
+    try:
+        with handler.server.lock:
+            confirmed = writer.write(handler.server.switch, values, Acceptance.from_panel(client))
+    except NetworkLogError as exc:
+        raise PanelError(f"{exc}. Nothing was written to the switch.") from exc
+    result = confirmed.result
     payload = result.to_dict()
+    payload["confirmation_log"] = confirmed.log_summary()
+    if confirmed.warnings:
+        payload["log_warnings"] = list(confirmed.warnings)
     payload["note"] = (
         notices.NETWORK_AFTER_WRITE
         if result.all_verified

@@ -1313,7 +1313,8 @@ def pick_listener(
 
     available = ", ".join(item.instance_name for item in services)
     raise MdnsError(
-        f"multiple listeners on the LAN ({available}); pass --mdns-name NAME"
+        f"multiple listeners on the LAN ({available}); pass --mdns-name NAME "
+        "(an instance name, or a mesh group name such as OfficeHDMI-mesh with --mesh-group-name)"
     )
 
 

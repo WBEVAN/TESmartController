@@ -86,7 +86,7 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "tesmartctl net set --ip 192.168.1.50 --gateway 192.168.1.1 --mask 255.255.255.0 --yes",
-            "warns again, writes, reads back; exit 0 only if every value is stored (at your own risk)",
+            "warns again, logs current and new settings, writes, reads back; exit 0 only if every value is stored (at your own risk)",
         ),
         (
             "tesmartctl net set --ip 192.168.1.50 --yes --save-default",
@@ -124,17 +124,14 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
         ("tesmartctl install", "configure the server or a client; then start the server with quickstart"),
         ("tesmartctl quickstart", "start the server from the address, port, browser UI, and mDNS options saved by install"),
         ("tesmartctl quickstart --mesh", "start with mesh so peers for this switch elect one TCP owner"),
-        ("tesmartctl quickstart --mesh --mesh-mdns-name OfficeHDMI-mesh", "same, with an explicit failover mDNS name"),
+        ("tesmartctl quickstart --mesh --mesh-instance-name OfficeHDMI", "same, with this listener's own name in the mesh"),
+        ("tesmartctl quickstart --mesh --mesh-instance-name OfficeHDMI2 --mesh-group-name OfficeHDMI-mesh", "join (or create) the group OfficeHDMI-mesh; refused if that group is for a different switch"),
         ("tesmartctl --env-file ./tesmart.env quickstart", "use a configuration file in this directory"),
-    ],
-    "listen": [
-        ("tesmartctl listen --http 8080 --panel --mesh", "HTTP panel with mesh (oldest peer owns the switch)"),
-        ("tesmartctl listen --http 8080 --panel --mesh --mdns-name OfficeHDMI1", "instance OfficeHDMI1; proxy also advertises OfficeHDMI1-mesh"),
     ],
     "mesh": [
         ("tesmartctl mesh status", "browse mesh peers for this switch; query a live /mesh when found"),
         ("tesmartctl --via auto mesh status", "ask the resolved listener for its live mesh snapshot"),
-        ("tesmartctl --via auto --mdns-name OfficeHDMI1-mesh status", "follow the mesh failover alias"),
+        ("tesmartctl --via auto --mesh-group-name OfficeHDMI1-mesh status", "follow the mesh group, whichever host is proxy"),
     ],
     "mesh status": [
         ("tesmartctl mesh status", "browse mesh peers for this switch; query a live /mesh when found"),
@@ -233,6 +230,9 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
         ),
         ("tesmartctl listen --http 0.0.0.0:8080", "HTTP on every interface; other devices use this computer's address (no authentication)"),
         ("tesmartctl listen --http 8080 --panel", "also serve /panel and the floating /kit UI"),
+        ("tesmartctl listen --http 8080 --panel --mesh", "HTTP panel with mesh (oldest peer owns the switch)"),
+        ("tesmartctl listen --http 8080 --panel --mesh --mesh-instance-name OfficeHDMI1", "instance OfficeHDMI1; group name defaults to OfficeHDMI1-mesh"),
+        ("tesmartctl listen --http 8080 --panel --mesh --mesh-instance-name OfficeHDMI2 --mesh-group-name OfficeHDMI1-mesh", "join the group OfficeHDMI1-mesh (or create it); refused if it is for a different switch"),
         (
             "tesmartctl listen --simulate --http 8080 --panel",
             "same pages, but input, peek, and cycle stay on this computer and are not sent to a switch",
@@ -257,7 +257,8 @@ EXAMPLES: dict[str, list[tuple[str, str]]] = {
         ("tesmartctl kit --fresh", "ignore the remembered position, size, on-top and peek mode for this launch"),
         ("tesmartctl kit --reset", "delete kit.json then open fresh (off-screen after unplugging a monitor)"),
         ("tesmartctl --via auto kit --reset", "same, discovering the listener via mDNS"),
-        ("tesmartctl --via auto kit --mdns-name OfficeHDMI", "same, only that mDNS instance"),
+        ("tesmartctl --via auto kit --mdns-name OfficeHDMI", "same, only that instance (sticky to that host)"),
+        ("tesmartctl --via auto kit --mesh-group-name OfficeHDMI-mesh", "same, following the mesh group wherever its proxy runs"),
         ("tesmartctl --debug --via auto kit", "print the chosen address and why the connection failed"),
         (
             "tesmartctl --debug --netdebug --via auto kit",

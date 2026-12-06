@@ -54,8 +54,9 @@ tesmartctl quickstart
 tesmartctl quickstart --simulate   # no HDMI switch; input, peek, and cycle stay local
 tesmartctl quickstart --mesh       # elect one TCP owner among mesh peers for this switch
 tesmartctl listen --http --panel
-tesmartctl listen --http 8080 --panel --mesh --mdns-name OfficeHDMI1
-# proxy also advertises OfficeHDMI1-mesh (override with --mesh-mdns-name)
+tesmartctl listen --http 8080 --panel --mesh --mesh-instance-name OfficeHDMI1
+# group name defaults to OfficeHDMI1-mesh (override, or name a group to join, with --mesh-group-name)
+# old --mdns-name / --mesh-mdns-name on a mesh listener still work but print a deprecation warning
 tesmartctl listen --simulate --http 8080 --panel
 tesmartctl kit
 tesmartctl kit --fresh
@@ -65,10 +66,11 @@ tesmartctl panel
 ```bash
 tesmartctl mesh status
 tesmartctl --via auto mesh status
-tesmartctl --via auto --mdns-name OfficeHDMI1-mesh status   # follow failover alias
+tesmartctl --via auto --mesh-group-name OfficeHDMI1-mesh status   # follow the mesh group, whichever host is proxy
+tesmartctl --via auto --mdns-name OfficeHDMI1 status              # stay on one instance (same flag, older name)
 ```
 
-Mesh: see [Docs/mesh.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/mesh.md). Panel shows a Mesh card when enabled. Sticky clients use the instance mDNS name; failover clients use the mesh alias.
+Mesh: see [Docs/mesh.md](https://github.com/WBEVAN/TESmartController/blob/main/Docs/mesh.md). Panel shows a Mesh card when enabled. Sticky clients use an **instance name**; failover clients use the mesh **group name** (the shared `…-mesh` name).
 
 ## Banners (needs `listen --http`)
 

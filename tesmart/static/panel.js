@@ -207,9 +207,13 @@ class NetworkWizard {
         return row;
       }),
     );
-    this.el.resultNote.textContent = ok
+    const advice = ok
       ? "The switch is still answering on its current address. After the power cycle, connect to the new address and update the default host if you saved one."
       : "You can retry with corrected values, or leave the switch as it is: nothing changes until it is power-cycled.";
+    const log = result.confirmation_log;
+    this.el.resultNote.textContent = log
+      ? `${advice} The previous and new settings were recorded in ${log.file} (change ${log.change_id}).`
+      : advice;
     this.#show(3);
   }
 

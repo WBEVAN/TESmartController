@@ -28,6 +28,7 @@ from .banner import MAX_TEXT as BANNER_MAX_TEXT
 from .banner import MIN_SECONDS as BANNER_MIN_SECONDS
 from .examples import GLOBAL_EXAMPLES, all_examples_text, epilog_for, format_examples
 from .listener import parse_bind, serve_stdio, serve_tcp
+from .netlog import Acceptance, ConfirmedNetworkWriter, NetworkChangeLog, NetworkLogError
 from .peek import Peeker
 from .web import serve_http
 from .protocol import LedTimeout, parse_frames, parse_hex_string
@@ -73,6 +74,25 @@ def _bind_arg(text: str) -> tuple[str, int]:
         return parse_bind(text)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+class _ClientNameAction(argparse.Action):
+    """Store a client listener name for ``--mdns-name`` or ``--mesh-group-name``.
+
+    Both flags write the same ``mdns_name`` value, because a client follows a
+    listener by one name: an instance name (sticky) or a mesh group name (follows
+    whoever is proxy). Giving both with different values is an error.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        new = str(values).strip()
+        current = getattr(namespace, self.dest, None)
+        if current and str(current).strip().casefold() != new.casefold():
+            parser.error(
+                f"{option_string} {new!r} conflicts with the listener name already given "
+                f"({current!r}); use only one of --mdns-name and --mesh-group-name"
+            )
+        setattr(namespace, self.dest, new)
 
 
 _RAW = argparse.RawDescriptionHelpFormatter
@@ -168,11 +188,15 @@ def build_parser() -> argparse.ArgumentParser:
              "'auto' browses mDNS (_wbevan-tesmart._tcp), or pass http://host:port",
     )
     conn.add_argument(
-        "--mdns-name",
+        "--mdns-name", "--mesh-group-name",
+        dest="mdns_name",
+        action=_ClientNameAction,
         default=None,
         metavar="NAME",
-        help="mDNS instance name when several listeners exist "
-             f"(env {config.MDNS_NAME_KEY}; also used by listen --mdns-name)",
+        help="with --via auto: which listener to use when several exist. Give an instance "
+             "name to stay on that host, or a mesh group name (e.g. OfficeHDMI-mesh) to "
+             "follow whichever host is proxy. Both flags are the same; "
+             f"env {config.MDNS_NAME_KEY} is the saved default",
     )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
 
@@ -265,7 +289,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_net_set.add_argument(
         "--yes", action="store_true",
         help="required: you accept that a bad value can make the switch unreachable, that only RS232 can "
-             "recover it, and that you do this at your own risk with no liability on this software",
+             "recover it, and that you do this at your own risk with no liability on this software. "
+             "The current and new settings are recorded in network-changes.jsonl beside the env file "
+             "before anything is written",
     )
     p_net_set.add_argument(
         "--save-default", action="store_true",
@@ -439,10 +465,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="append --mesh to quickstart in the service ExecStart / ProgramArguments",
     )
     p_service_install.add_argument(
+        "--mesh-instance-name",
+        metavar="NAME",
+        default=None,
+        help="append --mesh-instance-name NAME: this listener's own name in the mesh (implies --mesh)",
+    )
+    p_service_install.add_argument(
+        "--mesh-group-name",
+        metavar="NAME",
+        default=None,
+        help="append --mesh-group-name NAME: the mesh group to join or create; "
+             "omit for {instance}-mesh (implies --mesh)",
+    )
+    p_service_install.add_argument(
         "--mesh-mdns-name",
         metavar="NAME",
         default=None,
-        help="append --mesh-mdns-name NAME (implies --mesh)",
+        help="deprecated: use --mesh-group-name",
     )
     p_service_install.add_argument(
         "--dry-run",
@@ -496,10 +535,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="include --mesh in the rendered ExecStart / ProgramArguments",
     )
     p_service_show.add_argument(
+        "--mesh-instance-name",
+        metavar="NAME",
+        default=None,
+        help="include --mesh-instance-name NAME: this listener's own name in the mesh (implies --mesh)",
+    )
+    p_service_show.add_argument(
+        "--mesh-group-name",
+        metavar="NAME",
+        default=None,
+        help="include --mesh-group-name NAME: the mesh group to join or create; "
+             "omit for {instance}-mesh (implies --mesh)",
+    )
+    p_service_show.add_argument(
         "--mesh-mdns-name",
         metavar="NAME",
         default=None,
-        help="include --mesh-mdns-name NAME (implies --mesh)",
+        help="deprecated: use --mesh-group-name",
     )
     p_quick = _add(
         sub,
@@ -574,24 +626,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="force standalone and clear TESMART_HTTP_MESH in the env file",
     )
     p_listen.add_argument(
+        "--mesh-instance-name",
+        default=None,
+        metavar="NAME",
+        help="with --mesh: this listener's own name in the mesh, unique per host "
+             "(default: this computer's hostname)",
+    )
+    p_listen.add_argument(
+        "--mesh-group-name",
+        default=None,
+        metavar="NAME",
+        help="with --mesh: the mesh group to join, or to create when no group with that name "
+             "exists yet. Omit it to get {instance}-mesh from the first proxy's instance name. "
+             "A group name already used for a different switch is refused "
+             "(env TESMART_HTTP_MESH_MDNS_NAME)",
+    )
+    p_listen.add_argument(
         "--mesh-mdns-name",
         default=None,
         metavar="NAME",
-        help="with --mesh: shared failover mDNS name advertised only by the proxy "
-             "(default: {instance}-mesh; env TESMART_HTTP_MESH_MDNS_NAME)",
+        help="deprecated: use --mesh-group-name",
+    )
+    p_quick.add_argument(
+        "--mesh-instance-name",
+        default=None,
+        metavar="NAME",
+        help="with --mesh: this listener's own name in the mesh, unique per host "
+             "(default: the mDNS name saved by install)",
+    )
+    p_quick.add_argument(
+        "--mesh-group-name",
+        default=None,
+        metavar="NAME",
+        help="with --mesh: the mesh group to join, or to create when no group with that name "
+             "exists yet. Omit it to get {instance}-mesh from the first proxy's instance name. "
+             "A group name already used for a different switch is refused",
     )
     p_quick.add_argument(
         "--mesh-mdns-name",
         default=None,
         metavar="NAME",
-        help="shared mesh failover mDNS name (default: {instance}-mesh)",
+        help="deprecated: use --mesh-group-name",
     )
     p_listen.add_argument(
         "--mdns-name",
         default=None,
         metavar="NAME",
         help="with --http: mDNS instance name (default: this computer's hostname; "
-             "same as the global --mdns-name flag)",
+             "same as the global --mdns-name flag). For a mesh listener use --mesh-instance-name",
     )
     p_listen.description = (
         "Without --bind or --http, commands are read from stdin. "
@@ -610,6 +692,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="S",
         help="seconds to browse (default 2)",
+    )
+    p_discover.add_argument(
+        "--mdns-name", "--mesh-group-name",
+        dest="mdns_name",
+        action=_ClientNameAction,
+        default=argparse.SUPPRESS,
+        metavar="NAME",
+        help="only show this listener: an instance name, or a mesh group name "
+        "(e.g. OfficeHDMI-mesh). Same as the global --mdns-name / --mesh-group-name flags; "
+        "either position works",
     )
     p_discover.add_argument(
         "--save",
@@ -677,11 +769,14 @@ def build_parser() -> argparse.ArgumentParser:
         "(use when the window opens off-screen after unplugging a monitor)",
     )
     p_kit.add_argument(
-        "--mdns-name",
+        "--mdns-name", "--mesh-group-name",
+        dest="mdns_name",
+        action=_ClientNameAction,
         default=argparse.SUPPRESS,
         metavar="NAME",
-        help="with --via auto: only attach to this mDNS instance "
-        "(same as the global --mdns-name flag; either position works)",
+        help="with --via auto: attach only to this listener. An instance name stays on "
+        "that host; a mesh group name (e.g. OfficeHDMI-mesh) follows whoever is proxy. "
+        "Same as the global --mdns-name / --mesh-group-name flags; either position works",
     )
 
     return parser
@@ -1015,7 +1110,16 @@ def cmd_net(switch: TesmartSwitch, args: argparse.Namespace) -> int:
         f"WARNING (2 of 2): writing {summary} to the switch now.\n{notices.network_risk_text()}",
         file=sys.stderr,
     )
-    result = switch.write_network_config(**values)
+    # The acceptance is logged (current and new settings) before the switch is touched.
+    writer = ConfirmedNetworkWriter(NetworkChangeLog(args.env_file))
+    try:
+        confirmed = writer.write(switch, values, Acceptance.from_cli())
+    except NetworkLogError as exc:
+        print(f"error: {exc}\nNothing was written to the switch.", file=sys.stderr)
+        return 1
+    result = confirmed.result
+    for warning in confirmed.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     lines = []
     for key in values:
         ack = "OK" if result.acknowledged.get(key) else "NO ACK"
@@ -1040,8 +1144,10 @@ def cmd_net(switch: TesmartSwitch, args: argparse.Namespace) -> int:
             lines.append(f"Saved default {', '.join(f'{k}={v}' for k, v in saved.items())} to {path}")
     elif args.save_default:
         lines.append("Not saving defaults because the switch did not confirm every value.")
+    lines.append(f"Confirmation log: {confirmed.log_file} (change {confirmed.change_id})")
     data = result.to_dict()
     data["saved_defaults"] = saved
+    data["confirmation_log"] = confirmed.log_summary()
     emit(args, data, "\n".join(lines))
     return 0 if result.all_verified else 1
 
@@ -1093,6 +1199,31 @@ def _cli_mesh_flag(args: argparse.Namespace, *, listen: bool = False) -> bool | 
     return False
 
 
+def _resolve_mesh_names(args: argparse.Namespace, *, mesh_on: bool):
+    """Resolve instance and group names for ``listen`` / ``quickstart``.
+
+    ``--mesh-instance-name`` and ``--mesh-group-name`` are the supported flags.
+    The old ``--mdns-name`` (for a mesh listener) and ``--mesh-mdns-name`` still
+    work, but print a warning that names the flag to move to. A new flag that
+    contradicts its old equivalent is an error.
+    """
+    from .mesh import MeshError, resolve_mesh_names
+
+    try:
+        names = resolve_mesh_names(
+            mesh_on=mesh_on,
+            instance_name=getattr(args, "mesh_instance_name", None),
+            group_name=getattr(args, "mesh_group_name", None),
+            legacy_instance_name=getattr(args, "mdns_name", None),
+            legacy_group_name=getattr(args, "mesh_mdns_name", None),
+        )
+    except MeshError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    for message in names.warnings:
+        print(f"warning: {message}", file=sys.stderr)
+    return names
+
+
 def cmd_quickstart(args: argparse.Namespace) -> int:
     """Open the switch and serve HTTP using the listener saved by install.
 
@@ -1114,6 +1245,10 @@ def cmd_quickstart(args: argparse.Namespace) -> int:
             write_mesh_enabled(False, args.env_file)
         # quickstart: mesh only with explicit --mesh (never infer from env)
         use_mesh = mesh_enabled(args.env_file, flag=True if mesh_flag else False)
+        names = _resolve_mesh_names(args, mesh_on=use_mesh)
+        # Standalone quickstart keeps the mDNS name saved by install; only a mesh
+        # listener takes its instance name from the command line.
+        instance_name = (names.instance_name if use_mesh else None) or ready.mdns_name
 
         def open_live():
             transport = open_transport(settings)
@@ -1135,9 +1270,9 @@ def cmd_quickstart(args: argparse.Namespace) -> int:
                     args.env_file,
                     panel_enabled=ready.panel,
                     mdns=ready.mdns,
-                    mdns_name=ready.mdns_name,
+                    mdns_name=instance_name,
                     mesh=True if use_mesh else False,
-                    mesh_mdns_name=getattr(args, "mesh_mdns_name", None),
+                    mesh_mdns_name=names.group_name,
                     open_switch=lambda: SimulatedSwitch(input_count=settings.inputs),
                 )
             finally:
@@ -1150,9 +1285,9 @@ def cmd_quickstart(args: argparse.Namespace) -> int:
                 args.env_file,
                 panel_enabled=ready.panel,
                 mdns=ready.mdns,
-                mdns_name=ready.mdns_name,
+                mdns_name=instance_name,
                 mesh=True,
-                mesh_mdns_name=getattr(args, "mesh_mdns_name", None),
+                mesh_mdns_name=names.group_name,
                 open_switch=open_live,
             )
         with open_transport(settings) as transport:
@@ -1166,7 +1301,7 @@ def cmd_quickstart(args: argparse.Namespace) -> int:
                 mdns=ready.mdns,
                 mdns_name=ready.mdns_name,
                 mesh=False,
-                mesh_mdns_name=getattr(args, "mesh_mdns_name", None),
+                mesh_mdns_name=None,
             )
 
     return run_quickstart(args.env_file, configure=configure, serve=serve)
@@ -1188,6 +1323,7 @@ def cmd_listen(switch: TesmartSwitch | None, args: argparse.Namespace) -> int:
             from .mesh import write_mesh_enabled
 
             write_mesh_enabled(False, args.env_file)
+        names = _resolve_mesh_names(args, mesh_on=bool(mesh_flag))
         return serve_http(
             switch,
             host,
@@ -1195,9 +1331,9 @@ def cmd_listen(switch: TesmartSwitch | None, args: argparse.Namespace) -> int:
             args.env_file,
             panel_enabled=args.panel,
             mdns=mdns,
-            mdns_name=args.mdns_name,
+            mdns_name=names.instance_name,
             mesh=True if mesh_flag else False,
-            mesh_mdns_name=getattr(args, "mesh_mdns_name", None),
+            mesh_mdns_name=names.group_name,
             open_switch=getattr(args, "_open_switch", None),
         )
     if getattr(switch, "simulated", False):

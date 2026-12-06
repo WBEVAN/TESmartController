@@ -50,7 +50,9 @@ Useful flags:
 | Flag | Meaning |
 | --- | --- |
 | `--env-file PATH` | Absolute path; adds `--env-file` / `PATH` before `quickstart` |
-| `--mesh-mdns-name NAME` | Implies `--mesh` and adds `--mesh-mdns-name NAME` |
+| `--mesh-instance-name NAME` | Implies `--mesh` and adds `--mesh-instance-name NAME` (this listener's own name in the mesh) |
+| `--mesh-group-name NAME` | Implies `--mesh` and adds `--mesh-group-name NAME` (the mesh group to join or create; omit for `{instance}-mesh`) |
+| `--mesh-mdns-name NAME` | Deprecated. Prints a warning and is treated as `--mesh-group-name NAME` |
 | `--no-start` | Install and bootstrap only; do not kickstart yet |
 
 Or set `TESMART_SERVICE_USER=youruser` when you must invoke sudo in a way that does not set `SUDO_USER`.

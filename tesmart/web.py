@@ -1053,9 +1053,12 @@ def serve_http(
     ``switch`` may be ``None``; pass a factory via ``open_switch`` so failover
     to proxy can open TCP later.
 
-    ``mesh_mdns_name`` sets the shared failover DNS-SD name (default
-    ``{instance}-mesh``, persisted as ``TESMART_HTTP_MESH_MDNS_NAME``). Only the
-    elected proxy advertises that alias.
+    ``mesh_mdns_name`` is the mesh **group name** (CLI ``--mesh-group-name``).
+    When given, it names the group to join, or to create when none exists yet;
+    startup refuses a name the LAN already advertises for a different switch.
+    When omitted the proxy builds ``{instance}-mesh``. Persisted as
+    ``TESMART_HTTP_MESH_MDNS_NAME``. Only the elected proxy advertises it.
+    ``mdns_name`` is this listener's **instance name** (``--mesh-instance-name``).
     """
     from . import mdns as mdns_mod
     from .mesh import (
@@ -1067,11 +1070,12 @@ def serve_http(
         write_mesh_enabled,
         write_mesh_mdns_name,
     )
+    from .process_clock import ProcessClock
 
     mesh_on = mesh_enabled(env_file, flag=mesh)
     mesh_controller: MeshController | None = None
     switch_id: str | None = None
-    started_at = 0
+    process_clock: ProcessClock | None = None
     active_switch = switch
 
     if mesh_on:
@@ -1080,16 +1084,25 @@ def serve_http(
         except MeshError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        if mesh_mdns_name:
+            # An explicit group name must belong to this switch. Check before
+            # anything is written so a rejected name is never saved.
+            from .mesh import validate_group_name
+
+            problem = validate_group_name(mesh_mdns_name, switch_id=switch_id)
+            if problem:
+                print(f"error: {problem}", file=sys.stderr)
+                return 1
         write_mesh_enabled(True, env_file)
         if mesh_mdns_name:
             write_mesh_mdns_name(mesh_mdns_name, env_file)
-        started_at = int(__import__("time").time() * 1000)
+        process_clock = ProcessClock()
         settings = config.resolve(env_file)
         # Elect before binding so a client never opens a second TCP session.
         prelim = MeshController(
             env_file=env_file,
             switch_id=switch_id,
-            started_at=started_at,
+            clock=process_clock,
             mesh_mdns_name=mesh_mdns_name,
         )
         # Alias / live proxy first — never open TCP or claim …-mesh until we
@@ -1111,9 +1124,10 @@ def serve_http(
             peers = prelim.discover()
             winner = elect_proxy(
                 peers,
-                self_started=started_at,
+                self_started=process_clock.started_at_ms(),
                 self_name=planned_name,
                 self_url=planned_url,
+                self_uptime=process_clock.uptime_sec(),
             )
             if not winner.get("self"):
                 proxy_url = str(winner.get("url") or "").rstrip("/")
@@ -1202,7 +1216,7 @@ def serve_http(
         mesh_controller = MeshController(
             env_file=env_file,
             switch_id=switch_id,
-            started_at=started_at,
+            clock=process_clock,
             mesh_mdns_name=mesh_mdns_name,
             on_event=lambda payload: server.events.publish(payload),
         )
@@ -1379,7 +1393,7 @@ def serve_http(
             input_count=active_switch.input_count,
             mesh=mesh_on,
             switch_id=advertise_switch,
-            started_at=started_at if mesh_on else None,
+            started_at=process_clock.started_at_ms() if process_clock is not None else None,
             role=mesh_role if mesh_on else None,
             mesh_name=mesh_alias if mesh_on else None,
         )
@@ -1501,6 +1515,7 @@ def _refresh_mesh_advertise(
         mesh=True,
         switch_id=snap.get("switch_id"),
         started_at=snap.get("started_at"),
+        uptime_sec=snap.get("uptime"),
         role=snap.get("role"),
         mesh_name=mesh_name,
         link=link,
@@ -1520,6 +1535,7 @@ def _refresh_mesh_advertise(
             mesh=True,
             switch_id=snap.get("switch_id"),
             started_at=snap.get("started_at"),
+            uptime_sec=snap.get("uptime"),
             role=ROLE_PROXY,
             mesh_name=mesh_name,
             kind="mesh",

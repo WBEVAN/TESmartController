@@ -20,6 +20,7 @@ from typing import Any, Callable
 from . import config
 from .config_bundle import apply_bundle, export_bundle, parse_bundle, summarize_bundle
 from .mdns import DiscoveredListener, MdnsError, browse
+from .process_clock import ProcessClock
 from .switch import SwitchError
 from .version import package_version
 
@@ -219,6 +220,17 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def parse_uptime(raw: object) -> int | None:
+    """Advertised uptime seconds, or ``None`` when missing or malformed."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = int(float(raw))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def peer_from_listener(service: DiscoveredListener) -> dict[str, Any] | None:
     """Build a mesh peer dict from an mDNS hit, or None when not mesh-capable.
 
@@ -239,12 +251,7 @@ def peer_from_listener(service: DiscoveredListener) -> dict[str, Any] | None:
         started = int(float(props.get("started") or 0))
     except (TypeError, ValueError):
         started = 0
-    uptime: int | None
-    try:
-        raw_up = props.get("uptime")
-        uptime = int(float(raw_up)) if raw_up is not None and str(raw_up).strip() != "" else None
-    except (TypeError, ValueError):
-        uptime = None
+    uptime = parse_uptime(props.get("uptime"))
     role = str(props.get("role") or ROLE_CLIENT).strip().lower()
     if role not in {ROLE_PROXY, ROLE_CLIENT}:
         role = ROLE_CLIENT
@@ -292,11 +299,7 @@ def find_mesh_alias_owner(
             started = int(float(props.get("started") or 0))
         except (TypeError, ValueError):
             started = 0
-        try:
-            raw_up = props.get("uptime")
-            uptime = int(float(raw_up)) if raw_up is not None and str(raw_up).strip() != "" else None
-        except (TypeError, ValueError):
-            uptime = None
+        uptime = parse_uptime(props.get("uptime"))
         return {
             "mdns_name": service.instance_name,
             "url": service.base_url.rstrip("/"),
@@ -314,6 +317,153 @@ def same_switch(left: str, right: str) -> bool:
     return (left or "").strip().casefold() == (right or "").strip().casefold()
 
 
+@dataclass(frozen=True)
+class MeshNames:
+    """Instance and group names for one listener start, plus deprecation warnings."""
+
+    instance_name: str | None
+    group_name: str | None
+    warnings: tuple[str, ...] = ()
+
+
+def _name_or_none(value: object) -> str | None:
+    text = str(value or "").strip()
+    return text or None
+
+
+def _same_name(left: str, right: str) -> bool:
+    return left.casefold() == right.casefold()
+
+
+def resolve_mesh_names(
+    *,
+    mesh_on: bool,
+    instance_name: object = None,
+    group_name: object = None,
+    legacy_instance_name: object = None,
+    legacy_group_name: object = None,
+) -> MeshNames:
+    """Resolve the listener's instance and group names from the CLI.
+
+    ``instance_name`` / ``group_name`` are ``--mesh-instance-name`` /
+    ``--mesh-group-name``. ``legacy_instance_name`` / ``legacy_group_name`` are
+    the old ``--mdns-name`` / ``--mesh-mdns-name``; they still work but add a
+    warning that says which new flag to use.
+
+    The group name stays optional: when it is ``None`` the proxy builds
+    ``{instance}-mesh`` as before. Without ``--mesh`` the new flags are ignored
+    (with a warning) and ``--mdns-name`` keeps its plain, non-mesh meaning.
+
+    Raises :class:`MeshError` when a new flag and its old equivalent disagree.
+    """
+    instance = _name_or_none(instance_name)
+    group = _name_or_none(group_name)
+    old_instance = _name_or_none(legacy_instance_name)
+    old_group = _name_or_none(legacy_group_name)
+    warnings: list[str] = []
+
+    if not mesh_on:
+        if instance:
+            warnings.append(
+                f"--mesh-instance-name {instance} has no effect without --mesh; "
+                "add --mesh, or use --mdns-name for a standalone listener"
+            )
+        if group:
+            warnings.append(f"--mesh-group-name {group} has no effect without --mesh")
+        if old_group:
+            warnings.append(
+                f"--mesh-mdns-name {old_group} is deprecated and has no effect without --mesh; "
+                "use --mesh with --mesh-group-name"
+            )
+        return MeshNames(instance_name=old_instance, group_name=None, warnings=tuple(warnings))
+
+    if old_group:
+        warnings.append(
+            f"--mesh-mdns-name is deprecated; use --mesh-group-name {old_group}"
+        )
+        if group and not _same_name(group, old_group):
+            raise MeshError(
+                f"--mesh-group-name {group!r} conflicts with --mesh-mdns-name {old_group!r}; "
+                "use only --mesh-group-name"
+            )
+    if old_instance:
+        warnings.append(
+            f"--mdns-name is deprecated for mesh listeners; use --mesh-instance-name {old_instance}"
+        )
+        if instance and not _same_name(instance, old_instance):
+            raise MeshError(
+                f"--mesh-instance-name {instance!r} conflicts with --mdns-name {old_instance!r}; "
+                "use only --mesh-instance-name"
+            )
+    return MeshNames(
+        instance_name=instance or old_instance,
+        group_name=group or old_group,
+        warnings=tuple(warnings),
+    )
+
+
+def group_name_switch_error(
+    services: list[DiscoveredListener],
+    *,
+    group_name: str,
+    switch_id: str,
+) -> str | None:
+    """Why ``group_name`` cannot be used by a listener on ``switch_id``, or ``None``.
+
+    A mesh group belongs to one switch. When the LAN already advertises this
+    group name for a different switch, a listener must not join or re-create it.
+    Matches the group name's own advertisement (``kind=mesh``) and any peer
+    whose ``mesh_name`` TXT carries that group name. A group that is not on the
+    LAN yet is fine: the first proxy creates it.
+    """
+    from .mdns import is_mesh_alias
+
+    want = (group_name or "").strip().replace(".", "-")
+    if not want:
+        return None
+    for service in services:
+        props = service.properties or {}
+        if is_mesh_alias(service):
+            advertised = service.instance_name
+        else:
+            advertised = str(props.get("mesh_name") or "").strip()
+        if not advertised or not _same_name(advertised, want):
+            continue
+        other = str(props.get("switch") or "").strip()
+        if other and not same_switch(other, switch_id):
+            return (
+                f"mesh group {want!r} already exists for switch {other}, but this "
+                f"listener targets {switch_id}. Pick a different --mesh-group-name, "
+                "or point TESMART_HOST / TESMART_PORT at that group's switch."
+            )
+    return None
+
+
+def validate_group_name(
+    group_name: str,
+    *,
+    switch_id: str,
+    browse_fn: "Callable[[], list[DiscoveredListener]] | None" = None,
+    file=None,
+) -> str | None:
+    """Browse the LAN and return :func:`group_name_switch_error`, or ``None``.
+
+    A failed browse cannot prove a mismatch, so it only warns and lets startup
+    continue (mesh election itself needs the same browse).
+    """
+    lookup = browse_fn or (lambda: browse(timeout=2.0))
+    try:
+        services = lookup()
+    except MdnsError as exc:
+        print(
+            f"warning: could not check mesh group {group_name!r} against this switch: "
+            f"mDNS browse failed ({exc})",
+            file=file if file is not None else sys.stderr,
+        )
+        return None
+    return group_name_switch_error(services, group_name=group_name, switch_id=switch_id)
+
+
 def effective_started_at(item: dict[str, Any], *, now: int | None = None) -> int:
     """Process start for ranking: prefer ``now - uptime`` when uptime is advertised.
 
@@ -322,14 +472,9 @@ def effective_started_at(item: dict[str, Any], *, now: int | None = None) -> int
     Missing both sorts as *newest* so a blank TXT cannot beat a live proxy.
     """
     clock = int(now if now is not None else now_ms())
-    raw_up = item.get("uptime")
-    if raw_up is not None and str(raw_up).strip() != "":
-        try:
-            sec = int(float(raw_up))
-            if sec >= 0:
-                return max(0, clock - sec * 1000)
-        except (TypeError, ValueError):
-            pass
+    sec = parse_uptime(item.get("uptime"))
+    if sec is not None:
+        return max(0, clock - sec * 1000)
     try:
         started = int(item.get("started_at") or 0)
     except (TypeError, ValueError):
@@ -369,21 +514,31 @@ def should_yield_to_proxy(
     return peer_rank(other, now=now) < peer_rank(self_peer, now=now)
 
 
-def elect_proxy(peers: list[dict[str, Any]], *, self_started: int, self_name: str, self_url: str) -> dict[str, Any]:
+def elect_proxy(
+    peers: list[dict[str, Any]],
+    *,
+    self_started: int,
+    self_name: str,
+    self_url: str,
+    self_uptime: int | None = None,
+) -> dict[str, Any]:
     """Pick the mesh proxy.
 
     If any LAN peer already advertises ``role=proxy``, join that peer (oldest
     proxy wins ties). That is what lets a restarted listener rejoin instead of
     stealing the role. Otherwise fall back to oldest start/uptime including
     self (first node / orphan recovery).
+
+    Pass ``self_uptime`` (monotonic) whenever it is known: a board that booted
+    with a stale wall clock has a ``self_started`` years in the past and would
+    otherwise win every election.
     """
     now = now_ms()
     self_peer = {
         "mdns_name": self_name,
         "url": self_url.rstrip("/"),
         "started_at": self_started,
-        # No uptime here — use absolute started_at so a brand-new self does not
-        # look "just started" via now-0 and lose to every peer with a wall clock.
+        "uptime": self_uptime,
         "role": ROLE_PROXY,
         "self": True,
     }
@@ -840,7 +995,6 @@ class MeshState:
     enabled: bool = False
     role: str = ROLE_OFF
     switch_id: str | None = None
-    started_at: int = 0
     node_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     mdns_name: str | None = None
     mesh_mdns_name: str | None = None
@@ -862,6 +1016,7 @@ class MeshController:
         env_file: str | None,
         switch_id: str,
         started_at: int | None = None,
+        clock: ProcessClock | None = None,
         mesh_mdns_name: str | None = None,
         browse_fn: BrowseFn | None = None,
         request_json: Callable[..., dict[str, Any]] | None = None,
@@ -872,7 +1027,12 @@ class MeshController:
     ) -> None:
         self.env_file = env_file
         self.switch_id = switch_id
-        self.started_at = int(started_at if started_at is not None else now_ms())
+        # A fixed ``started_at`` without a clock pins the start time (tests);
+        # otherwise uptime is monotonic and the start time follows the wall clock.
+        if clock is None and started_at is None:
+            clock = ProcessClock()
+        self._clock = clock
+        self._fixed_started_at = None if clock is not None else int(started_at or 0)
         self._browse = browse_fn or (lambda: browse(timeout=2.0))
         self._request_json = request_json
         self._on_become_proxy = on_become_proxy
@@ -885,15 +1045,27 @@ class MeshController:
             enabled=True,
             role=ROLE_PROXY,
             switch_id=switch_id,
-            started_at=self.started_at,
             mesh_mdns_name=initial_mesh_name,
         )
         self._clients: dict[str, dict[str, Any]] = {}
+        # Uptime each joined client reported, aged locally (node_id -> clock).
+        self._client_clocks: dict[str, ProcessClock] = {}
         self._stop = threading.Event()
         self._watcher: threading.Thread | None = None
         self._generation = 1
 
     # --- snapshots -----------------------------------------------------------
+
+    @property
+    def started_at(self) -> int:
+        """Process start (epoch ms) on the current wall clock."""
+        if self._clock is not None:
+            return self._clock.started_at_ms()
+        return int(self._fixed_started_at or 0)
+
+    def uptime_sec(self) -> int | None:
+        """Monotonic seconds since start, or ``None`` when the start time is pinned."""
+        return self._clock.uptime_sec() if self._clock is not None else None
 
     def set_switch_link(self, link: str) -> None:
         """Record whether this process currently owns HDMI TCP (for TXT + /mesh)."""
@@ -908,7 +1080,8 @@ class MeshController:
                 "enabled": True,
                 "role": self.state.role,
                 "switch_id": self.state.switch_id,
-                "started_at": self.state.started_at,
+                "started_at": self.started_at,
+                "uptime": self.uptime_sec(),
                 "node_id": self.state.node_id,
                 "mdns_name": self.state.mdns_name,
                 "mesh_mdns_name": self.state.mesh_mdns_name,
@@ -955,16 +1128,24 @@ class MeshController:
 
         for peer in self.state.peers:
             _put({**peer, "self": False})
-        for peer in self._clients.values():
-            _put({**peer, "role": peer.get("role") or ROLE_CLIENT, "self": False})
+        for node_id, peer in self._clients.items():
+            entry = {**peer, "role": peer.get("role") or ROLE_CLIENT, "self": False}
+            reported = self._client_clocks.get(node_id)
+            if reported is not None:
+                entry["started_at"] = reported.started_at_ms()
+                entry["uptime"] = reported.uptime_sec()
+            _put(entry)
 
+        self_started = self.started_at
+        self_uptime = self.uptime_sec()
         if self.state.role == ROLE_PROXY and self.state.base_url:
             _put(
                 {
                     "mdns_name": self.state.mdns_name,
                     "url": self.state.base_url,
                     "role": ROLE_PROXY,
-                    "started_at": self.state.started_at,
+                    "started_at": self_started,
+                    "uptime": self_uptime,
                     "node_id": self.state.node_id,
                     "self": True,
                 }
@@ -984,7 +1165,8 @@ class MeshController:
                         "mdns_name": self.state.mdns_name,
                         "url": self.state.base_url,
                         "role": ROLE_CLIENT,
-                        "started_at": self.state.started_at,
+                        "started_at": self_started,
+                        "uptime": self_uptime,
                         "node_id": self.state.node_id,
                         "self": True,
                     }
@@ -1268,6 +1450,7 @@ class MeshController:
             self_started=self.started_at,
             self_name=self.state.mdns_name or self.state.node_id,
             self_url=self.state.base_url or f"node:{self.state.node_id}",
+            self_uptime=self.uptime_sec(),
         )
         if winner.get("self"):
             self._become_proxy(reason="elected")
@@ -1337,6 +1520,7 @@ class MeshController:
         body = {
             "switch_id": self.switch_id,
             "started_at": self.started_at,
+            "uptime": self.uptime_sec(),
             "mdns_name": self.state.mdns_name,
             "base_url": self.state.base_url,
             "node_id": self.state.node_id,
@@ -1404,6 +1588,7 @@ class MeshController:
                 }
             node_id = str(body.get("node_id") or uuid.uuid4().hex[:12])
             url = str(body.get("base_url") or "").rstrip("/")
+            reported_uptime = parse_uptime(body.get("uptime"))
             entry = {
                 "node_id": node_id,
                 "mdns_name": body.get("mdns_name"),
@@ -1413,6 +1598,14 @@ class MeshController:
                 "version": body.get("version"),
                 "last_seen": now_ms(),
             }
+            if reported_uptime is not None:
+                # Clients older than this field only send a wall-clock start.
+                clock = ProcessClock(already_up_sec=reported_uptime)
+                self._client_clocks[node_id] = clock
+                entry["started_at"] = clock.started_at_ms()
+                entry["uptime"] = reported_uptime
+            else:
+                self._client_clocks.pop(node_id, None)
             self._clients[node_id] = entry
             generation = self._generation
             digest = summarize_bundle(export_bundle(self.env_file, include_kit=False))
@@ -1432,16 +1625,20 @@ class MeshController:
     def handle_leave(self, body: dict[str, Any]) -> dict[str, Any]:
         node_id = str(body.get("node_id") or "").strip()
         with self._lock:
-            removed = self._clients.pop(node_id, None) if node_id else None
+            removed = self._drop_client_locked(node_id) if node_id else None
             if removed is None and body.get("base_url"):
                 url = str(body.get("base_url")).rstrip("/")
                 for key, peer in list(self._clients.items()):
                     if (peer.get("url") or "").rstrip("/") == url:
-                        removed = self._clients.pop(key, None)
+                        removed = self._drop_client_locked(key)
                         break
         if removed:
             self.publish_event("leave", peer=removed)
         return {"ok": True, "removed": bool(removed), "mesh": self.snapshot()}
+
+    def _drop_client_locked(self, node_id: str) -> dict[str, Any] | None:
+        self._client_clocks.pop(node_id, None)
+        return self._clients.pop(node_id, None)
 
     def handle_proxy_leaving(self, body: dict[str, Any]) -> dict[str, Any]:
         """Proxy pushed that it is shutting down — elect immediately (do not wait for the watcher)."""
@@ -1495,7 +1692,8 @@ class MeshController:
                 "base_url": self.state.base_url,
                 "mdns_name": self.state.mdns_name,
                 "node_id": self.state.node_id,
-                "started_at": self.state.started_at,
+                "started_at": self.started_at,
+                "uptime": self.uptime_sec(),
             }
         notified: list[str] = []
         for url in self._client_notify_urls():
@@ -1625,8 +1823,10 @@ class MeshController:
             with self._lock:
                 self_name = self.state.mdns_name or self.state.node_id
                 self_url = self.state.base_url or f"node:{self.state.node_id}"
-                self_started = self.state.started_at
-            self_uptime = max(0, int((now - int(self_started)) / 1000)) if self_started else 0
+            self_started = self.started_at
+            self_uptime = self.uptime_sec()
+            if self_uptime is None and self_started:
+                self_uptime = max(0, int((now - int(self_started)) / 1000))
             if should_yield_to_proxy(
                 self_started=self_started,
                 self_name=self_name,
@@ -1660,7 +1860,7 @@ class MeshController:
                 last = int(peer.get("last_seen") or 0)
                 url = (peer.get("url") or "").rstrip("/")
                 if last and now - last > 60_000 and url and url not in live_urls:
-                    self._clients.pop(key, None)
+                    self._drop_client_locked(key)
 
     def _proxy_alive(self, proxy_url: str) -> bool:
         try:

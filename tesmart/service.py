@@ -34,7 +34,8 @@ class ServiceError(Exception):
 @dataclass(frozen=True)
 class ServiceOptions:
     mesh: bool = False
-    mesh_mdns_name: str | None = None
+    mesh_instance_name: str | None = None
+    mesh_group_name: str | None = None
     env_file: str | None = None
     dry_run: bool = False
     no_start: bool = False
@@ -121,7 +122,15 @@ def _group_name(gid: int) -> str | None:
 
 
 def resolve_tesmartctl_for_user(user: str) -> Path:
-    """Absolute ``tesmartctl`` on that user's login-shell PATH."""
+    """Absolute ``tesmartctl`` for the service ``ExecStart``.
+
+    Prefers the absolute path used to invoke this process (so
+    ``sudo /path/to/venv/bin/tesmartctl service install`` keeps that binary),
+    then falls back to that user's login-shell ``PATH``.
+    """
+    argv0 = Path(sys.argv[0]).expanduser()
+    if argv0.is_file() and argv0.is_absolute() and os.access(argv0, os.X_OK):
+        return argv0.resolve()
     try:
         completed = subprocess.run(
             ["sudo", "-u", user, "-H", "bash", "-lc", "command -v tesmartctl"],
@@ -191,17 +200,20 @@ def build_exec_args(
     tesmartctl: Path,
     *,
     mesh: bool = False,
-    mesh_mdns_name: str | None = None,
+    mesh_instance_name: str | None = None,
+    mesh_group_name: str | None = None,
     env_file: str | None = None,
 ) -> list[str]:
     args = [str(tesmartctl)]
     if env_file:
         args.extend(["--env-file", env_file])
     args.append("quickstart")
-    if mesh or mesh_mdns_name:
+    if mesh or mesh_instance_name or mesh_group_name:
         args.append("--mesh")
-        if mesh_mdns_name:
-            args.extend(["--mesh-mdns-name", mesh_mdns_name])
+        if mesh_instance_name:
+            args.extend(["--mesh-instance-name", mesh_instance_name])
+        if mesh_group_name:
+            args.extend(["--mesh-group-name", mesh_group_name])
     return args
 
 
@@ -216,7 +228,8 @@ def render_systemd_unit(
         build_exec_args(
             identity.tesmartctl,
             mesh=options.mesh,
-            mesh_mdns_name=options.mesh_mdns_name,
+            mesh_instance_name=options.mesh_instance_name,
+            mesh_group_name=options.mesh_group_name,
             env_file=options.env_file,
         )
     )
@@ -250,7 +263,8 @@ def render_launchd_plist(
     args = build_exec_args(
         identity.tesmartctl,
         mesh=options.mesh,
-        mesh_mdns_name=options.mesh_mdns_name,
+        mesh_instance_name=options.mesh_instance_name,
+        mesh_group_name=options.mesh_group_name,
         env_file=options.env_file,
     )
     args_xml = "".join(f"\t\t<string>{xml_escape(item)}</string>\n" for item in args)
@@ -478,19 +492,39 @@ def _install_systemd(options: ServiceOptions) -> int:
     UNIT_PATH.write_text(rendered, encoding="utf-8")
     os.chown(UNIT_PATH, 0, 0)
     os.chmod(UNIT_PATH, 0o644)
-    subprocess.run(["systemctl", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "enable", UNIT_NAME], check=True)
+    _systemctl(["daemon-reload"])
+    _systemctl(["enable", UNIT_NAME])
     if options.no_start:
         print(f"Installed and enabled {UNIT_NAME} (not started; --no-start).")
         print(f"Start with: sudo systemctl start {UNIT_NAME}")
         return 0
-    subprocess.run(["systemctl", "restart", UNIT_NAME], check=True)
+    _systemctl(["restart", UNIT_NAME])
     subprocess.run(
         ["systemctl", "--no-pager", "--full", "status", UNIT_NAME], check=False
     )
     print()
     print("Installed. Logs: journalctl -u tesmartctl -e")
     return 0
+
+
+def _systemctl(args: list[str]) -> None:
+    """Run ``systemctl …``; map common failures to :class:`ServiceError`."""
+    try:
+        subprocess.run(["systemctl", *args], check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip() or str(exc)
+        if "not enough space" in detail.lower() or "/run/systemd" in detail:
+            raise ServiceError(
+                f"systemctl {' '.join(args)} failed: {detail}\n"
+                "  /run is too small for systemd on this board. Free space or enlarge it, e.g.\n"
+                "    df -h /run\n"
+                "    sudo mount -o remount,size=64M /run\n"
+                "    sudo journalctl --vacuum-size=8M\n"
+                "  Then finish with:\n"
+                "    sudo systemctl daemon-reload\n"
+                "    sudo systemctl enable --now tesmartctl.service"
+            ) from exc
+        raise ServiceError(f"systemctl {' '.join(args)} failed: {detail}") from exc
 
 
 def _install_launchd(options: ServiceOptions) -> int:
@@ -601,15 +635,30 @@ def run_service_command(args: object) -> int:
     """CLI entry for ``tesmartctl service …``."""
     action = str(getattr(args, "service_command", "") or "")
     mesh = bool(getattr(args, "mesh", False))
-    mesh_name = getattr(args, "mesh_mdns_name", None)
-    if mesh_name:
+    # Either name implies --mesh. The old --mesh-mdns-name still works, with a
+    # warning that points at --mesh-group-name.
+    from .mesh import MeshError, resolve_mesh_names
+
+    try:
+        names = resolve_mesh_names(
+            mesh_on=True,
+            instance_name=getattr(args, "mesh_instance_name", None),
+            group_name=getattr(args, "mesh_group_name", None),
+            legacy_group_name=getattr(args, "mesh_mdns_name", None),
+        )
+    except MeshError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for message in names.warnings:
+        print(f"warning: {message}", file=sys.stderr)
+    if names.instance_name or names.group_name:
         mesh = True
-        mesh_name = str(mesh_name).strip() or None
     raw_env = getattr(args, "env_file", None)
     env_file = str(raw_env).strip() if raw_env else None
     options = ServiceOptions(
         mesh=mesh,
-        mesh_mdns_name=mesh_name,
+        mesh_instance_name=names.instance_name,
+        mesh_group_name=names.group_name,
         env_file=env_file,
         dry_run=bool(getattr(args, "dry_run", False)),
         no_start=bool(getattr(args, "no_start", False)),

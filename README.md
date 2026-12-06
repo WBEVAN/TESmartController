@@ -426,6 +426,8 @@ tesmartctl net show               # read the stored values back before rebooting
 
 `net set` warns twice: without `--yes` it prints the notice and refuses; with `--yes` it prints the notice again, writes, then reads every value back from the switch and reports whether each one is `stored` or a `MISMATCH`. The exit code is `0` only when every value reads back as requested. Until the switch is power-cycled it keeps answering on its current address, so a mismatch can still be corrected.
 
+When you accept, `net set` also writes a confirmation log, `network-changes.jsonl` beside the env file, before anything is sent to the switch. It records the current settings, the new settings, how you accepted, and afterwards what the switch reported. If the log cannot be written, nothing is written to the switch. See [`Docs/network-change-log.md`](Docs/network-change-log.md).
+
 `--save-default` writes the new `--ip` and `--tcp-port` into the CLI env file after the read-back confirms them, so later commands follow the switch to the new address.
 
 ### Raw bytes

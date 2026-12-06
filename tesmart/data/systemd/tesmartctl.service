@@ -30,7 +30,8 @@ Group=REPLACE_GROUP
 Environment=HOME=/home/REPLACE_USER
 # Absolute path from: command -v tesmartctl
 # Optional: append --env-file /absolute/path/to/env
-# Mesh (opt-in): append --mesh   (and optionally --mesh-mdns-name NAME)
+# Mesh (opt-in): append --mesh   (and optionally --mesh-instance-name NAME
+# and --mesh-group-name NAME)
 ExecStart=/REPLACE/PATH/TO/tesmartctl quickstart
 Restart=on-failure
 RestartSec=5

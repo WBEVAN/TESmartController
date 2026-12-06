@@ -30,7 +30,7 @@ tesmartctl listen --http 0.0.0.0:8080 --mdns        # require zeroconf or exit
 | (default) | Advertise when the bind is not loopback and `zeroconf` is present |
 | `--mdns` | Require advertisement (error if `zeroconf` is missing) |
 | `--no-mdns` | Never advertise |
-| `--mdns-name NAME` | DNS-SD instance name (default: this computer’s hostname) |
+| `--mdns-name NAME` | DNS-SD instance name (default: this computer’s hostname). For a mesh listener use `--mesh-instance-name` |
 
 A loopback-only bind (`--http 8080` → `127.0.0.1`) does **not** advertise by default: other hosts could not use the published addresses anyway.
 
@@ -56,7 +56,7 @@ tesmartctl discover --mdns-name OfficeHDMI --save   # write TESMART_VIA (+ name)
 tesmartctl --json discover
 ```
 
-Human output is split into **MESH** (failover alias, then `proxy` / `client` instance peers) and **STANDALONE** (listeners without mesh). Color is used when stdout is a TTY (honors `NO_COLOR` / `FORCE_COLOR`). A standalone that advertises the same `switch=` as a mesh group is flagged with a warning. Pin the failover alias name for HA clients, or an instance name to stay sticky.
+Human output is split into **MESH** (group name, then `proxy` / `client` instance peers) and **STANDALONE** (listeners without mesh). Color is used when stdout is a TTY (honors `NO_COLOR` / `FORCE_COLOR`). A standalone that advertises the same `switch=` as a mesh group is flagged with a warning. Pin the group name for HA clients, or an instance name to stay sticky.
 
 Talk through a discovered (or remembered) listener (same commands on macOS, Linux, and Windows):
 
@@ -70,21 +70,22 @@ tesmartctl --via auto disable Office
 tesmartctl --via auto banner "Door unlocked"
 tesmartctl --via auto kit --fresh
 tesmartctl --via auto kit --mdns-name OfficeHDMI
+tesmartctl --via auto kit --mesh-group-name OfficeHDMI-mesh   # follow the mesh group, whichever host is proxy
 ```
 
-Supported `--via` commands: `status`, `input`, `rotate`, `next`, `previous`, `peek`, `banner`, `kit`.
+`--mdns-name` and `--mesh-group-name` are the same client flag. Use an instance name to stay on one host, or a group name to follow whichever host is proxy. Giving both with different names is an error. Supported `--via` commands: `status`, `input`, `rotate`, `next`, `previous`, `peek`, `banner`, `kit`.
 
 Direct switch commands (`net`, `raw`, `monitor`, `buzzer`, `led`, `autodetect`, `cycle run`, …) still use `--host` / the env file / RS232. They do not go through mDNS.
 
 ### How `--via auto` picks a listener
 
-1. `--mdns-name` on the command line
+1. `--mdns-name` or `--mesh-group-name` on the command line (same flag)
 2. Else a saved client connection: `TESMART_CLIENT_MDNS_NAME`, then `TESMART_CLIENT_VIA` when it still matches a live service
 3. When this computer has no client connection, `TESMART_MDNS_NAME`, then `TESMART_VIA`
 4. Else the only service on the LAN
-5. If several remain, error — pass `--mdns-name`
+5. If several remain, error — pass `--mdns-name` (or `--mesh-group-name` for a mesh group)
 
-With **mesh** enabled, the proxy also advertises a shared failover name (default `{instance}-mesh`). Pin that name for clients that should follow reelection; pin the instance name to stay sticky to one host. See [mesh.md](mesh.md).
+With **mesh** enabled, the proxy also advertises a shared **group name** (default `{instance}-mesh`, built from the first proxy's instance name). Pin the group name for clients that should follow reelection; pin an **instance name** to stay sticky to one host. See [mesh.md](mesh.md#names-instance-name-vs-group-name).
 
 A client install writes `TESMART_CLIENT_VIA` and `TESMART_CLIENT_MDNS_NAME` and leaves the server listener settings as they are. A successful `--via auto` (and `discover --save`) updates those client keys when a client connection is already saved. With no client connection, it stores `TESMART_VIA` and `TESMART_MDNS_NAME`.
 
@@ -132,7 +133,7 @@ curl http://192.168.1.20:8080/input
 
 | Limitation | What it means |
 | --- | --- |
-| Multicast required | Guest Wi‑Fi, client isolation, some mesh / VLAN / IoT SSIDs, and corporate firewalls often **block** mDNS. Browse stays empty even though HTTP works if you type the IP. |
+| Multicast required | Guest Wi‑Fi, client isolation, some mesh / VLAN / IoT SSIDs, and corporate firewalls often **block** mDNS. Browse stays empty even though HTTP works if you type the IP. With `--mesh`, a listener that cannot browse the proxy's advertisements cannot join an existing group; see [mesh.md](mesh.md#build-a-mesh-step-by-step). |
 | Same L2 / multicast domain | Discovery is link-local. It will not cross routers unless your network deliberately forwards mDNS (uncommon). |
 | VPN / tunnel interfaces | A VPN can make the **default route** (and some published IPs) the tunnel, so clients try a VPN address instead of the LAN. Advertising skips common tunnel NICs (`utun`, `tun`, `wg`, Tailscale, …) and prefers RFC1918 LAN addresses over CGNAT (`100.64/10`). Startup prints the published `addrs=…`. If a bad IP was saved, clear it with `discover --save` or `--via http://LAN-IP:PORT`. Binding HTTP to a specific LAN IP (`--http 172.16.0.131:8080`) also pins that address. |
 | No route to host | The kit process got `EHOSTUNREACH` for the host it dialed. A typed `tesmartctl kit http://HOST:PORT` or `--via http://HOST:PORT kit` uses that host and port as given; mDNS is not involved. Ping and a browser can still work: the browser is allowed on the LAN, and this process is not. The kit then retries that same host from each non-tunnel local address, in case the default route is a VPN. On macOS, allow **TESmart Kit** in System Settings → Privacy & Security → Local Network, then relaunch. The kit app's executable stays inside the bundle and loads the installed Python, so the permission belongs to TESmart Kit. `tesmartctl --debug --via http://HOST:PORT kit` prints each attempt. Add `--netdebug` to also print this machine's interfaces (tunnel NICs marked skip), the default-route source address, and the saved switch host, `TESMART_VIA`, and `TESMART_MDNS_NAME`. |

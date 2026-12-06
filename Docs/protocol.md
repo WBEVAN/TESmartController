@@ -89,7 +89,7 @@ Notes:
 - Replies zero-pad octets and the port (`010.000.002.012`, `05000`).
 - The bridge's buffer is small (about 48 bytes); the trailing `;` of a reply frequently arrives in a separate TCP segment. Read until `;` is seen.
 - Written values are persisted immediately but only take effect after a power cycle.
-- There is no factory-reset button for the network settings. If a wrong IP is written and the device is rebooted, recovery requires the RS232 port. `tesmartctl net set` therefore refuses to run without `--yes`.
+- There is no factory-reset button for the network settings. If a wrong IP is written and the device is rebooted, recovery requires the RS232 port. `tesmartctl net set` therefore refuses to run without `--yes`, and records the current and new settings in a confirmation log before writing (see [`network-change-log.md`](network-change-log.md)).
 
 ## What tesmartctl exposes
 

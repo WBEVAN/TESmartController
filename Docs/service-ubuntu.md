@@ -47,7 +47,9 @@ Useful flags:
 | Flag | Meaning |
 | --- | --- |
 | `--env-file PATH` | Absolute path; adds `--env-file PATH` before `quickstart` |
-| `--mesh-mdns-name NAME` | Implies `--mesh` and adds `--mesh-mdns-name NAME` |
+| `--mesh-instance-name NAME` | Implies `--mesh` and adds `--mesh-instance-name NAME` (this listener's own name in the mesh) |
+| `--mesh-group-name NAME` | Implies `--mesh` and adds `--mesh-group-name NAME` (the mesh group to join or create; omit for `{instance}-mesh`) |
+| `--mesh-mdns-name NAME` | Deprecated. Prints a warning and is treated as `--mesh-group-name NAME` |
 | `--no-start` | Install and enable only; do not start yet |
 | `--force` | Allow non-Ubuntu hosts that still use systemd |
 
@@ -77,9 +79,24 @@ sudo systemctl restart tesmartctl.service
 # or re-run: sudo tesmartctl service install
 ```
 
+## Small boards (`/run` full)
+
+Some SBCs (for example LuckyFox) keep a tiny `/run` tmpfs. `systemctl daemon-reload` then fails with *not enough space available on /run/systemd*. Enlarge or free space, then finish:
+
+```bash
+df -h /run
+sudo mount -o remount,size=64M /run
+sudo journalctl --vacuum-size=8M
+sudo systemctl daemon-reload
+sudo systemctl enable --now tesmartctl.service
+```
+
+If you invoked a venv binary (`sudo /data/venvs/…/tesmartctl service install`) but the unit’s `ExecStart` points at `~/.local/bin/tesmartctl`, edit the unit or re-run install after upgrading past 0.0.7.23 (newer builds keep the path you invoked).
+
 ## Notes
 
 - The unit is a **system** service (`WantedBy=multi-user.target`), so it starts at boot without a graphical login.
+
 - Run as the installing user, not as root, so the saved env file and permissions stay simple.
 - Change listener settings with `tesmartctl install` (or by editing the env file), then `sudo systemctl restart tesmartctl.service`.
 - For macOS, see [`Docs/service-macos.md`](service-macos.md).

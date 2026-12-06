@@ -151,6 +151,8 @@ This is the one action on the page that can take the switch out of reach, so it 
 3. *Warning 2 of 2* states that the change is made at the user's own risk, that the software sends the values exactly as entered and cannot validate, undo, or recover them, and that the software and its authors accept no liability for any loss, damage, downtime, or cost. A second checkbox must be ticked before **Write to switch** is enabled.
 4. The listener writes the values and then **reads all four back from the switch**. The final step shows a table of requested versus reported values with `stored` or `mismatch` per row. Green means the switch holds the new value and will use it after the next power cycle. Red means it does not; nothing changes until a power cycle, so a mismatch can be corrected or left alone.
 
+When the second box is ticked and **Write to switch** is pressed, the listener first records the current and new settings, and who accepted, in `network-changes.jsonl` beside the env file, then writes. If it cannot write that log it refuses the change, and the dialog shows the error. The final step names the log file and the change id. Details: [`network-change-log.md`](network-change-log.md).
+
 The API enforces the same two acknowledgements: `POST /api/network` is rejected unless the body has both `"confirm": true` and `"accept_risk": true`. The wording the dialog uses is available from `GET /api/network/notice` so other clients can show it.
 
 ## API
